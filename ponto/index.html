@@ -394,9 +394,20 @@ const ABONOS = {
 // daí de 14 em 14 dias, para frente e para trás (limitada pelo `desde`). Âncora
 // em vez de "sábado par" ou "semana ímpar do mês" porque mês com 5 sábados
 // quebra as duas — e quebra em silêncio, meses depois.
+//
+// `ate` (opcional, INCLUSIVO) encerra a escala: do dia seguinte em diante a
+// pessoa volta à jornada contratual. Existe pelo mesmo motivo do `desde` — a
+// escala é regime com começo E fim, e sem `ate` o único jeito de encerrar seria
+// apagar a escala, o que reescreveria para trás os meses em que ela valeu.
 const ESCALAS = {
   davi: {
     desde: '2026-10-01',
+    // Igor, 08/12/2026: "do dia 17 de outubro até o dia 15 de dezembro, o Davi
+    // trabalharia todos os sábados ... somente 4 horas trabalhadas nos sábados e
+    // em todos eles". O alternado de 8h valeu só no começo de outubro (03 folga,
+    // 10 trabalha 8h); de 17/10 em diante todo sábado é o contratual, 4h. As
+    // batidas reais confirmam: ele bateu todos os sábados de 17/10 a 21/11.
+    ate:   '2026-10-16',
     // Igor, 08/10/2026: "Dia 10, 17 não trabalha, dia 24 trabalha e assim por
     // diante" → out/2026: trabalha 10 e 24; folga 03, 17 e 31.
     sabadoAlternado: {
@@ -407,6 +418,31 @@ const ESCALAS = {
       sched: 'semana',
     },
   },
+};
+
+// ══════════════ JORNADA PRÓPRIA POR FUNCIONÁRIO — EDITE AQUI ═══════════════
+// Muda o CONTRATO de jornada de uma pessoa, todo dia, a partir de uma data. Não
+// confundir com as outras duas exceções: abono perdoa UM dia; escala troca só
+// alguns sábados. Aqui muda a própria base — por isso a folha passa a mostrar
+// a jornada da PESSOA, e não a geral, na linha "Jornada contratual".
+//
+// Lista de períodos por pessoa. Cada um com `desde` OBRIGATÓRIO (mesmo motivo
+// da escala: regra sem vigência reescreve mês fechado) e `ate` opcional,
+// inclusivo. Fora de qualquer período vale a JORNADA geral.
+//   semana: { entrada, almocoIni, almocoFim, saida }   seg–sex, 4 batidas
+//   sabado: { entrada, saida }  ou  null               null = sábado é FOLGA
+//
+// Igor, 09/12/2026: "Depois do dia 15/12 ... o Davi e a Ruth vão tirar 1h36 de
+// almoço (24 min a menos) e não trabalharão aos sábados mais". Mantida a entrada
+// das 08:00, a saída das 18:00 e o almoço começando às 12:00: o dia passa de 8h
+// para 8h24, e a semana de 44h (40 + 4 do sábado) para 42h.
+const JORNADA_DEZ26 = {
+  semana: { entrada:'08:00', almocoIni:'12:00', almocoFim:'13:36', saida:'18:00' },
+  sabado: null,
+};
+const JORNADA_PROPRIA = {
+  davi:    [ { desde:'2026-12-16', ...JORNADA_DEZ26 } ],
+  rutiele: [ { desde:'2026-12-16', ...JORNADA_DEZ26 } ],
 };
 // Domingo de Páscoa (algoritmo de Meeus/Jones/Butcher) — base dos móveis
 function pascoa(ano){
@@ -482,7 +518,7 @@ function escalaDe(data, func){
   const e = func && ESCALAS[func];
   // Comparação de string resolve ordem de data no formato 'AAAA-MM-DD' — é o
   // que torna esse formato obrigatório aqui também.
-  if(!e || !e.desde || data < e.desde) return null;
+  if(!e || !e.desde || data < e.desde || (e.ate && data > e.ate)) return null;
   const sa = e.sabadoAlternado;
   // O `dowFromData !== 6` é atalho de leitura, NÃO a guarda: como a âncora é um
   // sábado, só data a múltiplo de 7 dias dela é sábado, e a conta de paridade
@@ -510,15 +546,86 @@ function escalaDe(data, func){
 // `abonosDoMes`: sábado de escala que caiu em feriado, ou que foi abonado, já é
 // explicado por outra linha do cabeçalho — listar aqui de novo faria a folha
 // dar duas explicações diferentes para o mesmo dia.
+//
+// `sab` são os sábados do mês que seguem a jornada CONTRATUAL (sem escala, sem
+// feriado, sem abono). Num mês todo de escala ela vem vazia; num mês em que a
+// escala começa ou acaba no meio, ela é o que impede o cabeçalho de esconder o
+// "Sáb 08:00–12:00" enquanto a tabela logo abaixo cobra 4h nesses dias.
 function escalaDoMes(func, ano, mes){   // mes: 0–11
-  const trab=[], folga=[], ult=new Date(ano,mes+1,0).getDate();
+  const trab=[], folga=[], sab=[], ult=new Date(ano,mes+1,0).getDate();
   for(let d=1; d<=ult; d++){
     const data = ano+'-'+String(mes+1).padStart(2,'0')+'-'+String(d).padStart(2,'0');
     const j = jornadaDoData(data, func);
-    if(!j.escala) continue;
+    if(!j.escala){
+      if(dowFromData(data)===6 && !j.feriado && !j.abono && j.esperado>0) sab.push(String(d).padStart(2,'0'));
+      continue;
+    }
     (j.esperado>0 ? trab : folga).push(String(d).padStart(2,'0'));
   }
-  return { trab, folga };
+  return { trab, folga, sab };
+}
+// Os trechos do mês por contrato de jornada, em ordem: [{ ini, fim, c }], com
+// ini/fim em 'DD'. Mês comum tem um trecho; tem dois quando a jornada própria
+// começa ou acaba no meio — e aí a folha tem de dizer as duas, com as datas.
+function contratosDoMes(func, ano, mes){   // mes: 0–11
+  const out=[], ult=new Date(ano,mes+1,0).getDate();
+  for(let d=1; d<=ult; d++){
+    const data = ano+'-'+String(mes+1).padStart(2,'0')+'-'+String(d).padStart(2,'0');
+    const c = contratoDe(data, func), dd = String(d).padStart(2,'0');
+    const t = out[out.length-1];
+    if(t && t.c.proprio === c.proprio){ t.fim = dd; continue; }
+    out.push({ ini:dd, fim:dd, c });
+  }
+  return out;
+}
+// "Seg–Sex 08:00–12:00 e 14:00–18:00 (8h00/dia)", do contrato dado.
+function semanaDoContrato(c){
+  const w = c.semana;
+  return `Seg–Sex ${w.entrada}–${w.almocoIni} e ${w.almocoFim}–${w.saida} (${fmtDur(jornadaDoDow(1, c).esperado)}/dia)`;
+}
+// Resumo de um contrato numa frase, para a nota do relatório do admin.
+function resumoContrato(c){
+  return semanaDoContrato(c) + (c.sabado ? `, sábado ${c.sabado.entrada}–${c.sabado.saida}` : ', sábado folga');
+}
+// O texto da linha "Jornada contratual" da folha, depois do travessão. Puro,
+// para ser testado sem montar a folha inteira. O sábado de cada trecho:
+//   - contrato com sábado de folga → "Sáb folga";
+//   - mês comum                    → o sábado do contrato;
+//   - mês misto (tem escala, ou o contrato muda no meio) → o sábado do contrato
+//     COM os dias em que ele vale; sem dia nenhum, nada (outra linha explica).
+// Esconder o sábado contratual num mês misto foi o defeito de out/2026: a
+// tabela cobrava 4h em sábados que o cabeçalho não explicava.
+function jornadaDaFolha(func, ano, mes, esc){   // mes: 0–11
+  const trechos = contratosDoMes(func, ano, mes);
+  const misto = esc.trab.length>0 || esc.folga.length>0 || trechos.length>1;
+  const mm = String(mes+1).padStart(2,'0');
+  const texto = t => {
+    const s = t.c.sabado;
+    if(!s) return semanaDoContrato(t.c) + ' · Sáb folga';
+    const base = `Sáb ${s.entrada}–${s.saida} (${fmtDur(jornadaDoDow(6, t.c).esperado)})`;
+    const dias = esc.sab.filter(d => d >= t.ini && d <= t.fim);
+    return semanaDoContrato(t.c) + (!misto ? ` · ${base}` : (dias.length ? ` · ${base} em ${dias.join(' · ')}` : ''));
+  };
+  if(trechos.length===1) return texto(trechos[0]) + ' · Dom folga.';
+  return trechos.map((t,i) =>
+    (i===0 ? `até ${t.fim}/${mm}: ` : i===trechos.length-1 ? `a partir de ${t.ini}/${mm}: ` : `de ${t.ini} a ${t.fim}/${mm}: `)
+    + texto(t)).join(' — ') + ' · Dom folga.';
+}
+// Por que hoje é folga, para a tela de bater ponto. Era fixo "Domingo é folga" —
+// e o sábado de folga (da escala, e do contrato de dez/2026) dizia "Domingo"
+// para quem estava olhando um sábado.
+function textoFolga(j, data){
+  if(j.feriado) return `Hoje é feriado (${j.feriado})`;
+  if(j.escala)  return 'Hoje é folga da sua escala';
+  const d = dowFromData(data);
+  return d===6 ? 'Sábado é folga' : (d===0 ? 'Domingo é folga' : 'Hoje é folga');
+}
+// A saída do dia. Em dia de DUAS batidas a segunda é a saída, mesmo gravada como
+// "saída almoço": foi o que ficou nos sábados em que o Davi estava na escala de
+// 8h (a tela pedia 4 batidas) e que depois voltaram a ser de 4h. Sem isto a
+// folha diria "incompleto" num dia cumprido — e é a folha que ele assina.
+function saidaDoDia(dia, j){
+  return dia.saida || (j.tipos.length===2 ? dia.saida_almoco : null) || null;
 }
 
 // ── CERCA VIRTUAL (geofence) ────────────────────────────────────────────────
@@ -578,15 +685,31 @@ function escapeHtml(s){ return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;'
 // ── Jornada por dia da semana ──────────────────────────────────────────────
 // dow: 0=domingo, 1=segunda … 5=sexta, 6=sábado
 function dowFromData(data){ const [y,m,d]=data.split('-').map(Number); return new Date(y,m-1,d).getDay(); }
-function jornadaDoDow(dow){
+// O contrato de jornada desta pessoa nesta data: o período de JORNADA_PROPRIA
+// que cobre a data, ou a JORNADA geral. `proprio` é o próprio período (ou null)
+// — é por ele que a folha percebe que o contrato mudou no meio do mês. Sem
+// `func`, a geral: mesma regra da escala e do abono.
+function contratoDe(data, func){
+  for(const p of ((func && JORNADA_PROPRIA[func]) || [])){
+    if(!p.desde || data < p.desde || (p.ate && data > p.ate)) continue;
+    return { semana: p.semana || JORNADA.semana,
+             sabado: p.sabado === undefined ? JORNADA.sabado : p.sabado,
+             proprio: p };
+  }
+  return { semana: JORNADA.semana, sabado: JORNADA.sabado, proprio: null };
+}
+// `c` é um contrato ({semana, sabado}); sem ele, a JORNADA geral.
+function jornadaDoDow(dow, c){
+  c = c || JORNADA;
   if(dow===0){ // domingo — folga; se bater, tudo é extra
     return { folga:true, tipos:['entrada','saida'], esperado:0, sched:null };
   }
-  if(dow===6){ // sábado — meio período, sem almoço
-    const s=JORNADA.sabado;
+  if(dow===6){ // sábado — meio período, sem almoço; ou folga, se o contrato disser
+    const s=c.sabado;
+    if(!s) return { folga:true, tipos:['entrada','saida'], esperado:0, sched:null };
     return { folga:false, tipos:['entrada','saida'], esperado:parseHM(s.saida)-parseHM(s.entrada), sched:s };
   }
-  const s=JORNADA.semana; // seg–sex — 4 batidas
+  const s=c.semana; // seg–sex — 4 batidas
   return { folga:false, tipos:['entrada','saida_almoco','volta_almoco','saida'],
            esperado:(parseHM(s.almocoIni)-parseHM(s.entrada))+(parseHM(s.saida)-parseHM(s.almocoFim)), sched:s };
 }
@@ -607,7 +730,7 @@ function jornadaDoData(data, func){
   // abono porque é a escala que decide se havia jornada a cumprir — abonar um
   // sábado que a escala já marcou como folga tem de ser inerte, e a guarda do
   // abono (`esperado>0`) só acerta isso se ela já souber o esperado da escala.
-  const j  = escalaDe(data, func) || jornadaDoDow(dowFromData(data));
+  const j  = escalaDe(data, func) || jornadaDoDow(dowFromData(data), contratoDe(data, func));
   // Abono só tem efeito em dia que TINHA jornada a cumprir. Abonar domingo
   // faria a folha explicar uma falta que nunca existiu — e pior, a palavra
   // "abonado" num domingo sugere que alguém devia estar lá.
@@ -709,7 +832,7 @@ function renderFuncionario(func){
   const adminSwitch = isAdmin ? adminViewSwitch('registrar') : '';
 
   let acaoHtml = (jDia.folga && !dia.saida)
-    ? `<div class="folga-note">🌴 Domingo é folga. Se você trabalhar hoje, a batida conta como hora extra.</div>` : '';
+    ? `<div class="folga-note">🌴 ${escapeHtml(textoFolga(jDia, hoje))}. Se você trabalhar hoje, a batida conta como hora extra.</div>` : '';
   if(prox.done){
     acaoHtml += `<div class="done-msg">✅ Jornada de hoje encerrada. Bom descanso!</div>`;
   } else {
@@ -883,11 +1006,22 @@ function renderAdmin(){
     if(!e.trab.length && !e.folga.length) return '';
     return `${escapeHtml(n.split(' ')[0])} trabalha ${e.trab.join('·')||'nenhum'} e folga ${e.folga.join('·')||'nenhum'}`;
   }).filter(Boolean).join(' &nbsp;|&nbsp; ');
+  // Mesma ideia para a jornada própria: a nota do alto é a GERAL, e quem tem
+  // contrato próprio no mês ganha linha com nome, período e horário — senão o
+  // gestor lê "8h/dia" no alto e acha 8h24 na coluna de previsto de alguém.
+  const mm = String(mes).padStart(2,'0'), ultDia = String(new Date(ano, mes, 0).getDate());
+  const propNota = alvo.map(([f,n]) => contratosDoMes(f, ano, mes-1).filter(t => t.c.proprio).map(t => {
+    const quando = t.ini==='01' && t.fim===ultDia ? 'o mês todo'
+                 : t.ini==='01' ? `até ${t.fim}/${mm}`
+                 : t.fim===ultDia ? `a partir de ${t.ini}/${mm}` : `de ${t.ini} a ${t.fim}/${mm}`;
+    return `${escapeHtml(n.split(' ')[0])}, ${quando}: ${resumoContrato(t.c)}`;
+  })).flat().join(' &nbsp;|&nbsp; ');
 
   document.getElementById('app').innerHTML = `
     ${adminViewSwitch('relatorios')}
     <div class="jornada-note"><b>Seg–Sex:</b> ${JORNADA.semana.entrada}–${JORNADA.semana.almocoIni} · almoço · ${JORNADA.semana.almocoFim}–${JORNADA.semana.saida} (${fmtDur(jornadaDoDow(1).esperado)}/dia) &nbsp;·&nbsp; <b>Sáb:</b> ${JORNADA.sabado.entrada}–${JORNADA.sabado.saida} (${fmtDur(jornadaDoDow(6).esperado)}) &nbsp;·&nbsp; <b>Dom:</b> folga. &nbsp; Saldo positivo = hora extra; negativo = a compensar.<br><b>Feriados de ${MESES[mes-1]}:</b> ${feriadosDoMes(ano,mes-1).join(' · ')||'nenhum'} — feriado tem previsto zero, não conta falta e o que for batido vira extra.${
-    escNota?`<br><b>Sábado alternado de 8h:</b> ${escNota} — nesses dias o previsto é 8h, não 4h.`:''}</div>
+    escNota?`<br><b>Sábado alternado de 8h:</b> ${escNota} — nesses dias o previsto é 8h, não 4h.`:''}${
+    propNota?`<br><b>Jornada própria:</b> ${propNota}.`:''}</div>
     <div class="filters">
       <label>Funcionário
         <select id="f-func" onchange="window._fFunc=this.value;renderAdmin()">${opts}</select>
@@ -1255,7 +1389,7 @@ function linhaDoDia(func, data){
     // POR QUE o previsto daquele sábado não é o contratual, e qualquer outra
     // observação (falta, abono, feriado) importa mais para quem assina.
     obs: aberto ? 'em curso'
-       : (dia.entrada && !dia.saida ? 'incompleto'
+       : (dia.entrada && !saidaDoDia(dia, j) ? 'incompleto'
        : (j.feriado ? j.feriado
        : (j.abono ? 'Abonado · '+j.abono
        : (j.esperado>0 && !dia.entrada ? 'FALTA'
@@ -1382,8 +1516,7 @@ function folhaHtml(func, nome, ano, mes){
       <div class="per"><b>${MESES[mes].toUpperCase()} / ${ano}</b><br>Período: ${per}</div>
     </div>
     <div class="quem">${escapeHtml(nome)}</div>
-    <div class="jor">Jornada contratual — Seg–Sex ${JORNADA.semana.entrada}–${JORNADA.semana.almocoIni} e ${JORNADA.semana.almocoFim}–${JORNADA.semana.saida} (${fmtDur(jornadaDoDow(1).esperado)}/dia)${
-    temEsc ? '' : ` · Sáb ${JORNADA.sabado.entrada}–${JORNADA.sabado.saida} (${fmtDur(jornadaDoDow(6).esperado)})`} · Dom folga.${
+    <div class="jor">Jornada contratual — ${jornadaDaFolha(func, ano, mes, esc)}${
     temEsc?`<br><b>Sábado alternado (escala própria):</b> trabalha ${esc.trab.length?escapeHtml(esc.trab.join(' · ')):'nenhum'} — ${JORNADA.semana.entrada}–${JORNADA.semana.almocoIni} e ${JORNADA.semana.almocoFim}–${JORNADA.semana.saida} (${fmtDur(jornadaDoDow(1).esperado)}); folga ${esc.folga.length?escapeHtml(esc.folga.join(' · ')):'nenhum'} (previsto zero, não conta falta).`:''}
     <br>Feriados do mês (previsto zero): ${fers.length?escapeHtml(fers.join(' · ')):'nenhum'}.${
     abons.length?`<br><b>Dias abonados pela gestão (previsto zero, não contam falta):</b> ${escapeHtml(abons.join(' · '))}.`:''}</div>
