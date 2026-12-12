@@ -128,6 +128,8 @@ main{padding:22px;max-width:1180px;margin:0 auto}
 .banco-card .banco-mes{font-size:12.5px;margin-top:8px;color:var(--text)}
 .banco-falta{font-size:12px;margin-top:8px;padding:6px 10px;border-radius:8px;text-align:left;
   background:rgba(214,158,46,.12);border:1px solid rgba(214,158,46,.38);color:#c08a1e}
+.banco-info{font-size:12px;margin-top:8px;padding:6px 10px;border-radius:8px;text-align:left;
+  background:rgba(107,140,206,.10);border:1px solid rgba(107,140,206,.32);color:var(--text)}
 .banco-ext{margin-top:8px;text-align:left;color:var(--text)}
 .banco-ext summary{cursor:pointer;font-size:12px;color:var(--muted);text-align:center}
 .banco-ext table{width:100%;border-collapse:collapse;margin-top:6px;font-size:12px}
@@ -935,9 +937,21 @@ function extratoBanco(func, ate){
   const meses = []; let m = null;
   const dt = new Date(+ini.slice(0,4), +ini.slice(5,7)-1, +ini.slice(8,10));
   for(let d = ymd(dt); d <= ate; dt.setDate(dt.getDate()+1), d = ymd(dt)){
-    if(!m || m.mes !== d.slice(0,7)){ m = { mes:d.slice(0,7), saldoDias:0, faltas:[], faltaMin:0 }; meses.push(m); }
+    if(!m || m.mes !== d.slice(0,7)){
+      m = { mes:d.slice(0,7), saldoDias:0, faltas:[], faltaMin:0, semJornada:0, semJornadaDias:[] }; meses.push(m);
+    }
     const s = saldoDoDia(func, d);
-    if(s != null){ m.saldoDias += s; continue; }
+    if(s != null){
+      m.saldoDias += s;
+      // Hora feita em dia SEM jornada (domingo, feriado, folga, abono): entra no
+      // banco como as outras, mas fica separada — a CLT trata domingo e feriado
+      // diferente, e quem fecha o banco precisa achar essas horas sem garimpar.
+      if(s > 0){
+        const j = jornadaDoData(d, func);
+        if(j.esperado === 0){ m.semJornada += s; m.semJornadaDias.push({ data:d, tipo:tipoSemJornada(j, d), min:s }); }
+      }
+      continue;
+    }
     // Hoje ainda não acabou: dia aberto sem batida não é falta, ainda.
     if(d >= hoje) continue;
     const prev = esperadoDoData(d, func);
@@ -946,6 +960,19 @@ function extratoBanco(func, ate){
   let acum = 0;
   meses.forEach(x => { x.saldo = x.saldoDias - (BANCO.faltaDesconta ? x.faltaMin : 0); acum += x.saldo; x.acumulado = acum; });
   return meses;
+}
+// O tipo do dia sem jornada, na ordem do `jornadaDoData`: feriado vem antes de
+// tudo (feriado num domingo é feriado), depois o abono, o domingo e, por fim, a
+// folga — sábado de folga da escala ou do contrato.
+function tipoSemJornada(j, data){
+  return j.feriado ? 'feriado' : (j.abono ? 'abono' : (dowFromData(data)===0 ? 'domingo' : 'folga'));
+}
+const TIPO_SEM_JORNADA = { domingo:'domingo', feriado:'feriado', folga:'folga', abono:'dia abonado' };
+// "domingo 2h01 · feriado 4h29 · folga 1h21", somando por tipo.
+function porTipoSemJornada(dias){
+  const t = {};
+  dias.forEach(x => { t[x.tipo] = (t[x.tipo] || 0) + x.min; });
+  return ['domingo','feriado','folga','abono'].filter(k => t[k]).map(k => `${TIPO_SEM_JORNADA[k]} ${fmtDur(t[k])}`).join(' · ');
 }
 function saldoAcumulado(func, ate){
   const e = extratoBanco(func, ate);
@@ -975,20 +1002,24 @@ function bancoDaFolha(func, ano, mes){   // mes: 0–11
   return { antes: antes.length ? antes[antes.length-1].acumulado : 0,
            fim: e.length ? e[e.length-1].acumulado : 0,
            fimDoMes: ult < ymd(new Date()),
-           faltas: doMes ? doMes.faltas : [], faltaMin: doMes ? doMes.faltaMin : 0 };
+           faltas: doMes ? doMes.faltas : [], faltaMin: doMes ? doMes.faltaMin : 0,
+           semJornada: doMes ? doMes.semJornada : 0, semJornadaDias: doMes ? doMes.semJornadaDias : [] };
 }
 // O extrato em tabela, recolhido por padrão: cartão do funcionário e relatório.
 function extratoHtml(func){
   const e = extratoBanco(func);
   if(!e.length) return '';
   const faltas = e.flatMap(x => x.faltas), fmin = e.reduce((t,x) => t + x.faltaMin, 0);
+  const semJ = e.flatMap(x => x.semJornadaDias), semMin = semJ.reduce((t,x) => t + x.min, 0);
   const linhas = e.slice().reverse().map(x => `<tr><td>${mesCurto(x.mes)}</td>
       <td class="${x.saldo<0?'neg':''}">${fmtSaldo(x.saldo)}</td>
       <td>${x.faltas.length ? x.faltas.length+' ('+fmtDur(x.faltaMin)+')' : '—'}</td>
+      <td>${x.semJornada ? fmtDur(x.semJornada) : '—'}</td>
       <td class="${x.acumulado<0?'neg':''}"><b>${fmtSaldo(x.acumulado)}</b></td></tr>`).join('');
-  return `${faltas.length ? `<div class="banco-falta">⚠ ${escapeHtml(textoFaltasBanco(faltas, fmin))}</div>` : ''}
+  return `${faltas.length ? `<div class="banco-falta">⚠ ${escapeHtml(textoFaltasBanco(faltas, fmin))}</div>` : ''}${
+    semMin ? `<div class="banco-info">Do banco, <b>${fmtDur(semMin)}</b> foram feitas em domingo, feriado ou folga — ${escapeHtml(porTipoSemJornada(semJ))}</div>` : ''}
     <details class="banco-ext"><summary>ver o banco mês a mês</summary>
-      <table><thead><tr><th>Mês</th><th>Saldo do mês</th><th>Faltas</th><th>Banco no fim</th></tr></thead>
+      <table><thead><tr><th>Mês</th><th>Saldo do mês</th><th>Faltas</th><th>Dom./feriado/folga</th><th>Banco no fim</th></tr></thead>
       <tbody>${linhas}</tbody></table></details>`;
 }
 function bancoHtml(func){
@@ -1630,11 +1661,15 @@ function folhaHtml(func, nome, ano, mes){
       <div><span class="k">Total trabalhado</span><b>${fmtDur(r.trab)}</b></div>
       <div><span class="k">Saldo do mês</span><b>${(r.saldo>=0?'+':'')+fmtDur(r.saldo)}</b></div>
       <div><span class="k">Faltas</span><b>${r.faltas}</b></div>
+      <div><span class="k">Em dom./feriado/folga</span><b>${bf.semJornada ? fmtDur(bf.semJornada) : '—'}</b></div>
       <div><span class="k">Banco até ${MESES[(mes+11)%12]}</span><b>${fmtSaldo(bf.antes)}</b></div>
       <div><span class="k">Banco ${bf.fimDoMes ? 'ao fim de '+MESES[mes] : 'até hoje'}</span><b>${fmtSaldo(bf.fim)}</b></div>
     </div>${bf.faltas.length ? `
     <div class="banco-nota">${escapeHtml(textoFaltasBanco(bf.faltas, bf.faltaMin))}.${
-      BANCO.faltaDesconta ? '' : ' Por isso o banco do mês difere do "Saldo do mês", que desconta a falta.'}</div>` : ''}
+      BANCO.faltaDesconta ? '' : ' Por isso o banco do mês difere do "Saldo do mês", que desconta a falta.'}</div>` : ''}${
+    bf.semJornadaDias.length ? `
+    <div class="banco-nota">Feito em domingo, feriado ou folga (entra no banco, separado para o fechamento): ${
+      escapeHtml(bf.semJornadaDias.map(x => `${x.data.slice(8)}/${x.data.slice(5,7)} ${TIPO_SEM_JORNADA[x.tipo]} ${fmtDur(x.min)}`).join(' · '))}.</div>` : ''}
     <div class="dec">Declaro que os horários registrados nesta folha correspondem à jornada efetivamente cumprida no período acima, e que as divergências, se houver, foram comunicadas à gestão.</div>
     <div class="ass"><div>Assinatura do funcionário</div><div>Assinatura do gestor</div><div>Data</div></div>
   </div>`;
