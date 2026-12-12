@@ -124,6 +124,20 @@ main{padding:22px;max-width:1180px;margin:0 auto}
 .banco-tag{font-size:12.5px;font-weight:600;padding:2px 10px;border-radius:8px;margin-left:8px;vertical-align:middle}
 .banco-tag.saldo-pos{background:rgba(107,191,138,.15);color:#4f9e6d}
 .banco-tag.saldo-neg{background:rgba(207,128,128,.15);color:#b96a6a}
+/* Extrato do banco (11/12/2026): o mês corrente, as faltas e a tabela mês a mês. */
+.banco-card .banco-mes{font-size:12.5px;margin-top:8px;color:var(--text)}
+.banco-falta{font-size:12px;margin-top:8px;padding:6px 10px;border-radius:8px;text-align:left;
+  background:rgba(214,158,46,.12);border:1px solid rgba(214,158,46,.38);color:#c08a1e}
+.banco-ext{margin-top:8px;text-align:left;color:var(--text)}
+.banco-ext summary{cursor:pointer;font-size:12px;color:var(--muted);text-align:center}
+.banco-ext table{width:100%;border-collapse:collapse;margin-top:6px;font-size:12px}
+.banco-ext th{font-size:10px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted);font-weight:600;
+  text-align:right;padding:4px 6px;border-bottom:1px solid var(--border)}
+.banco-ext td{padding:4px 6px;text-align:right;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
+.banco-ext th:first-child,.banco-ext td:first-child{text-align:left}
+.banco-ext td.neg{color:#b96a6a}
+.banco-admin{margin:-4px 0 10px}
+.banco-admin .banco-ext summary{text-align:left}
 
 .table-wrap{overflow-x:auto}
 table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}
@@ -892,18 +906,103 @@ function saldoDoDia(func, data){
   if(!diaEncerrado(dia, data)) return null;
   return trabalhadoMin(dia, null) - esperadoDoData(data, func);
 }
-function saldoAcumulado(func){
-  let tot=0;
-  const datas = new Set(allBatidas.filter(b=>b.func===func && b.data).map(b=>b.data));
-  datas.forEach(d=>{ const s=saldoDoDia(func,d); if(s!=null) tot+=s; });
-  return tot;
+// ══════════════ FALTA NO BANCO DE HORAS — EDITE AQUI ═══════════════════════
+// Falta = dia passado com jornada a cumprir e NENHUMA batida. Até 11/12/2026 o
+// banco ignorava esse dia sem dizer nada — chegar 10 min atrasado descontava,
+// faltar o dia inteiro não —, enquanto a folha já descontava a falta no "Saldo
+// do mês". Agora a falta SEMPRE aparece; esta chave decide se ela também
+// desconta do banco (true) ou fica de fora, para desconto em folha (false).
+// Decisão do Igor em 12/12/2026: "Falta desconta sim". Com isso o banco do mês
+// passa a ser o mesmo "Saldo do mês" da folha, que já descontava a falta.
+const BANCO = { faltaDesconta: true };
+
+// O banco mês a mês, da PRIMEIRA BATIDA da pessoa até `ate` (inclusivo; padrão:
+// hoje). É a única conta do banco: o total, o cartão, o relatório e a folha
+// leem daqui. Duas contas para o mesmo número divergem na primeira mudança de
+// regra — e foi o que aconteceu entre o banco e o "Saldo do mês" da folha.
+//   saldoDias  soma dos dias com batida (trabalhado − previsto), como sempre;
+//   faltas     datas das faltas do mês; faltaMin, a carga delas;
+//   saldo      o que o mês põe no banco (saldoDias, menos faltaMin se a falta desconta);
+//   acumulado  o banco ao fim do mês (ou em `ate`).
+// Começa na primeira batida, não no dia 1º do mês: antes dela a pessoa não
+// trabalhava aqui, e aqueles dias não são falta de ninguém.
+function extratoBanco(func, ate){
+  const hoje = ymd(new Date());
+  if(!ate || ate > hoje) ate = hoje;
+  let ini = null;
+  allBatidas.forEach(b => { if(b.func===func && b.data && (!ini || b.data < ini)) ini = b.data; });
+  if(!ini || ini > ate) return [];
+  const meses = []; let m = null;
+  const dt = new Date(+ini.slice(0,4), +ini.slice(5,7)-1, +ini.slice(8,10));
+  for(let d = ymd(dt); d <= ate; dt.setDate(dt.getDate()+1), d = ymd(dt)){
+    if(!m || m.mes !== d.slice(0,7)){ m = { mes:d.slice(0,7), saldoDias:0, faltas:[], faltaMin:0 }; meses.push(m); }
+    const s = saldoDoDia(func, d);
+    if(s != null){ m.saldoDias += s; continue; }
+    // Hoje ainda não acabou: dia aberto sem batida não é falta, ainda.
+    if(d >= hoje) continue;
+    const prev = esperadoDoData(d, func);
+    if(prev > 0){ m.faltas.push(d); m.faltaMin += prev; }
+  }
+  let acum = 0;
+  meses.forEach(x => { x.saldo = x.saldoDias - (BANCO.faltaDesconta ? x.faltaMin : 0); acum += x.saldo; x.acumulado = acum; });
+  return meses;
+}
+function saldoAcumulado(func, ate){
+  const e = extratoBanco(func, ate);
+  return e.length ? e[e.length-1].acumulado : 0;
+}
+const fmtSaldo = m => (m>=0?'+':'') + fmtDur(m);
+const mesCurto = mes => MESES[+mes.slice(5,7)-1].slice(0,3) + '/' + mes.slice(2,4);
+// A frase das faltas, para o cartão, o relatório e a folha. Diz sempre se a falta
+// entrou ou não no banco — é exatamente o que ficava escondido.
+function textoFaltasBanco(datas, min){
+  if(!datas.length) return '';
+  const dd = datas.slice(0,5).map(d => d.slice(8)+'/'+d.slice(5,7)).join(', ') + (datas.length>5 ? ` e mais ${datas.length-5}` : '');
+  const n = datas.length===1 ? '1 falta sem batida' : `${datas.length} faltas sem batida`;
+  return BANCO.faltaDesconta ? `${n} (${dd}): ${fmtSaldo(-min)} descontadas do banco`
+                             : `${n} (${dd}): ${fmtDur(min)} NÃO descontadas do banco`;
+}
+// O banco na folha do mês: quanto vinha do mês anterior e quanto ficou ao FIM
+// deste mês — não o de hoje. A folha de outubro impressa em dezembro mostrava o
+// banco de dezembro, e quem assina outubro estaria assinando um número de dois
+// meses depois.
+function bancoDaFolha(func, ano, mes){   // mes: 0–11
+  const mm = String(mes+1).padStart(2,'0'), chave = ano+'-'+mm;
+  const ult = chave+'-'+String(new Date(ano, mes+1, 0).getDate()).padStart(2,'0');
+  const e = extratoBanco(func, ult);
+  const doMes = e.find(x => x.mes === chave) || null;
+  const antes = e.filter(x => x.mes < chave);
+  return { antes: antes.length ? antes[antes.length-1].acumulado : 0,
+           fim: e.length ? e[e.length-1].acumulado : 0,
+           fimDoMes: ult < ymd(new Date()),
+           faltas: doMes ? doMes.faltas : [], faltaMin: doMes ? doMes.faltaMin : 0 };
+}
+// O extrato em tabela, recolhido por padrão: cartão do funcionário e relatório.
+function extratoHtml(func){
+  const e = extratoBanco(func);
+  if(!e.length) return '';
+  const faltas = e.flatMap(x => x.faltas), fmin = e.reduce((t,x) => t + x.faltaMin, 0);
+  const linhas = e.slice().reverse().map(x => `<tr><td>${mesCurto(x.mes)}</td>
+      <td class="${x.saldo<0?'neg':''}">${fmtSaldo(x.saldo)}</td>
+      <td>${x.faltas.length ? x.faltas.length+' ('+fmtDur(x.faltaMin)+')' : '—'}</td>
+      <td class="${x.acumulado<0?'neg':''}"><b>${fmtSaldo(x.acumulado)}</b></td></tr>`).join('');
+  return `${faltas.length ? `<div class="banco-falta">⚠ ${escapeHtml(textoFaltasBanco(faltas, fmin))}</div>` : ''}
+    <details class="banco-ext"><summary>ver o banco mês a mês</summary>
+      <table><thead><tr><th>Mês</th><th>Saldo do mês</th><th>Faltas</th><th>Banco no fim</th></tr></thead>
+      <tbody>${linhas}</tbody></table></details>`;
 }
 function bancoHtml(func){
-  const s = saldoAcumulado(func), cls = s>=0?'banco-pos':'banco-neg', sig = s>=0?'+':'';
+  const e = extratoBanco(func), s = e.length ? e[e.length-1].acumulado : 0;
+  const cls = s>=0?'banco-pos':'banco-neg';
+  const atual = e[e.length-1], ant = e[e.length-2];
+  // O total sozinho escondia a tendência: +13h42 no banco e dezembro em −7h24.
+  const mes = atual ? `<div class="banco-mes">até ${ant ? MESES[+ant.mes.slice(5,7)-1] : 'o mês passado'}: <b>${fmtSaldo(ant ? ant.acumulado : 0)}</b>
+      · ${MESES[+atual.mes.slice(5,7)-1]} até hoje: <b>${fmtSaldo(atual.saldo)}</b></div>` : '';
   return `<div class="banco-card ${cls}">
     <div class="banco-lbl">🏦 Banco de horas (acumulado)</div>
-    <div class="banco-val">${sig}${fmtDur(s)}</div>
+    <div class="banco-val">${fmtSaldo(s)}</div>
     <div class="banco-sub">${s>=0?'horas a favor (extra)':'horas a compensar'}</div>
+    ${mes}${extratoHtml(func)}
   </div>`;
 }
 function bancoInline(func){
@@ -993,7 +1092,8 @@ function renderAdmin(){
     bodyHtml = `<div class="card"><div class="empty-state">Ainda não há batidas registradas.</div></div>`;
   } else {
     alvo.forEach(([f,n])=>{
-      bodyHtml += `<div class="section-title">${escapeHtml(n)} ${bancoInline(f)}</div>` + renderEspelho(f, ano, mes-1);
+      bodyHtml += `<div class="section-title">${escapeHtml(n)} ${bancoInline(f)}</div>`
+                + `<div class="banco-admin">${extratoHtml(f)}</div>` + renderEspelho(f, ano, mes-1);
     });
   }
 
@@ -1452,6 +1552,7 @@ function imprimirFolha(){
   .tot div:last-child{border-right:0}
   .tot b{display:block;font-size:13px;margin-top:1px}
   .tot .k{font-size:8px;text-transform:uppercase;letter-spacing:.4px;color:#52525b}
+  .banco-nota{margin-top:5px;font-size:9px;color:#6b4e00;background:#fff8e1;border:1px solid #f1d58a;padding:3px 6px}
   .dec{margin-top:9px;font-size:9px;color:#3f3f46;line-height:1.5}
   .ass{margin-top:26px;display:flex;gap:34px}
   .ass div{flex:1;border-top:1px solid #111;padding-top:3px;text-align:center;font-size:9px;color:#3f3f46}
@@ -1497,7 +1598,7 @@ function folhaHtml(func, nome, ano, mes){
       <td>${L.obs}</td><td class="sig"></td>
     </tr>`;
   });
-  const banco = saldoAcumulado(func);
+  const bf    = bancoDaFolha(func, ano, mes);
   const fers  = feriadosDoMes(ano, mes);
   // Abono derruba a carga prevista do mês. Sem esta linha, quem assina vê a
   // carga menor que a contratual e não tem como saber por quê — e a conta de
@@ -1529,8 +1630,11 @@ function folhaHtml(func, nome, ano, mes){
       <div><span class="k">Total trabalhado</span><b>${fmtDur(r.trab)}</b></div>
       <div><span class="k">Saldo do mês</span><b>${(r.saldo>=0?'+':'')+fmtDur(r.saldo)}</b></div>
       <div><span class="k">Faltas</span><b>${r.faltas}</b></div>
-      <div><span class="k">Banco acumulado</span><b>${(banco>=0?'+':'')+fmtDur(banco)}</b></div>
-    </div>
+      <div><span class="k">Banco até ${MESES[(mes+11)%12]}</span><b>${fmtSaldo(bf.antes)}</b></div>
+      <div><span class="k">Banco ${bf.fimDoMes ? 'ao fim de '+MESES[mes] : 'até hoje'}</span><b>${fmtSaldo(bf.fim)}</b></div>
+    </div>${bf.faltas.length ? `
+    <div class="banco-nota">${escapeHtml(textoFaltasBanco(bf.faltas, bf.faltaMin))}.${
+      BANCO.faltaDesconta ? '' : ' Por isso o banco do mês difere do "Saldo do mês", que desconta a falta.'}</div>` : ''}
     <div class="dec">Declaro que os horários registrados nesta folha correspondem à jornada efetivamente cumprida no período acima, e que as divergências, se houver, foram comunicadas à gestão.</div>
     <div class="ass"><div>Assinatura do funcionário</div><div>Assinatura do gestor</div><div>Data</div></div>
   </div>`;
