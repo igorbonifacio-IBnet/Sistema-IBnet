@@ -365,11 +365,12 @@ const FERIADOS_MOVEIS = {
 
 // ══════════════ ABONOS POR FUNCIONÁRIO — EDITE AQUI ════════════════════════
 // Dia abonado tem jornada prevista ZERO **para aquela pessoa**: não entra na
-// carga do mês, não conta falta e não vira hora a compensar. É a terceira (e
-// última) coisa que zera o previsto, e cada uma existe por um motivo diferente:
+// carga do mês, não conta falta e não vira hora a compensar. Quatro coisas zeram
+// o previsto, e cada uma existe por um motivo diferente:
 //   feriado → vale para TODOS, e é data de calendário;
 //   domingo → vale para todos, e é dia da semana;
-//   abono   → vale para UMA pessoa em UM dia, por decisão da gestão.
+//   abono   → vale para UMA pessoa em UM dia, por decisão da gestão;
+//   férias  → vale para UMA pessoa num PERÍODO declarado (tabela FERIAS, abaixo).
 //
 // Chave só no formato 'AAAA-MM-DD', de propósito: abono é dia específico. Se o
 // formato 'MM-DD' fosse aceito aqui, um abono digitado uma vez se repetiria
@@ -388,6 +389,23 @@ const ABONOS = {
     '2026-09-05': 'Folga de escala',
     '2026-09-26': 'Folga de escala',
   },
+};
+
+// ══════════════ FÉRIAS POR FUNCIONÁRIO — EDITE AQUI ════════════════════════
+// Férias são um PERÍODO, contado em dias corridos: todo dia dentro dele tem
+// previsto ZERO para aquela pessoa — não conta falta, não mexe no banco — e a
+// folha imprime "Férias", inclusive no domingo e no feriado do meio. Não usar
+// ABONOS para isso: abono perdoa UM dia de jornada, por decisão da gestão, e 24
+// abonos seguidos imprimiriam "Abonado" num período que tem nome próprio.
+//
+// `de` e `ate` são INCLUSIVOS e OBRIGATÓRIOS: `ate` é o ÚLTIMO dia de férias,
+// não o da volta (volta em 08/01 → ate:'2027-01-07'). Sem `ate` o período não
+// vale — férias sem fim zerariam a jornada para sempre, e o dia da volta viraria
+// hora extra em vez de dia normal. Na dúvida o dia é cobrado, como no abono.
+const FERIAS = {
+  // Igor, 15/12/2026: "a ruth saiu de férias hoje e retorna dia 08 de janeiro".
+  // A última batida dela é de 14/12, 18:00; em 15/12 ela já não bateu.
+  rutiele: [ { de:'2026-12-15', ate:'2027-01-07' } ],
 };
 
 // ══════════════ ESCALA PRÓPRIA POR FUNCIONÁRIO — EDITE AQUI ════════════════
@@ -516,6 +534,28 @@ function abonosDoMes(func, ano, mes){  // mes: 0–11
   }
   return out;
 }
+// Período de férias desta pessoa que cobre a data, ou null. Sem `func` não há
+// férias — mesma regra do abono: quem não diz de quem é o dia recebe a jornada
+// contratual crua.
+function feriasDe(data, func){
+  for(const p of ((func && FERIAS[func]) || [])){
+    if(p.de && p.ate && data >= p.de && data <= p.ate) return p;
+  }
+  return null;
+}
+// 'AAAA-MM-DD' → 'DD/MM/AAAA'
+function dataBR(s){ return s.split('-').reverse().join('/'); }
+// O dia da volta: o seguinte ao último dia de férias.
+function voltaDe(p){ const [y,m,d] = p.ate.split('-').map(Number); return _maisDias(new Date(y, m-1, d), 1); }
+// Férias desta pessoa que tocam o mês, para o cabeçalho da folha e a nota do
+// admin. O período inteiro, e não só o pedaço do mês: é ele que quem assina
+// confere com o aviso de férias.
+function feriasDoMes(func, ano, mes){   // mes: 0–11
+  const ini = ano+'-'+String(mes+1).padStart(2,'0')+'-01';
+  const fim = ano+'-'+String(mes+1).padStart(2,'0')+'-'+String(new Date(ano, mes+1, 0).getDate()).padStart(2,'0');
+  return ((func && FERIAS[func]) || []).filter(p => p.de && p.ate && p.de <= fim && p.ate >= ini)
+    .map(p => `${dataBR(p.de)} a ${dataBR(p.ate)} (volta ${dataBR(voltaDe(p))})`);
+}
 // Dias corridos entre duas datas 'AAAA-MM-DD'. Via `Date.UTC` de propósito:
 // `new Date(y,m,d)` é hora local e um dia de horário de verão vale 23h, o que
 // faz a divisão por 7 cair em fração e a paridade da escala virar do avesso uma
@@ -631,6 +671,7 @@ function jornadaDaFolha(func, ano, mes, esc){   // mes: 0–11
 // e o sábado de folga (da escala, e do contrato de dez/2026) dizia "Domingo"
 // para quem estava olhando um sábado.
 function textoFolga(j, data){
+  if(j.ferias)  return `Você está de férias até ${dataBR(j.ferias.ate)} — volta dia ${dataBR(voltaDe(j.ferias))}`;
   if(j.feriado) return `Hoje é feriado (${j.feriado})`;
   if(j.escala)  return 'Hoje é folga da sua escala';
   const d = dowFromData(data);
@@ -729,8 +770,8 @@ function jornadaDoDow(dow, c){
   return { folga:false, tipos:['entrada','saida_almoco','volta_almoco','saida'],
            esperado:(parseHM(s.almocoIni)-parseHM(s.entrada))+(parseHM(s.saida)-parseHM(s.almocoFim)), sched:s };
 }
-// Único ponto que traduz DATA (+ de quem) → jornada. Feriado e abono entram
-// aqui e não em cada tela: carga do mês, folha de assinatura, CSV, modal de
+// Único ponto que traduz DATA (+ de quem) → jornada. Feriado, férias e abono
+// entram aqui e não em cada tela: carga do mês, folha de assinatura, CSV, modal de
 // edição e a tela do funcionário passam todos por esta função. Feriado =
 // esperado 0, igual domingo.
 //
@@ -739,6 +780,12 @@ function jornadaDoDow(dow, c){
 // aqui, e não na folha, justamente para a tela e o papel não divergirem: foi
 // esse o motivo de o feriado ter vindo para cá.
 function jornadaDoData(data, func){
+  // Férias antes de tudo, até do feriado: o período é contado em dias corridos,
+  // então o domingo e o feriado do meio também são dia de férias. Para a conta
+  // tanto faz (previsto zero dos dois jeitos); para quem assina, a folha mostra
+  // "Férias" de ponta a ponta, sem o período parecer picotado.
+  const fe = feriasDe(data, func);
+  if(fe) return { folga:true, ferias:fe, tipos:['entrada','saida'], esperado:0, sched:null };
   const fer = feriadoDe(data);
   if(fer) return { folga:true, feriado:fer, tipos:['entrada','saida'], esperado:0, sched:null };
   // Escala própria SUBSTITUI a jornada contratual do dia da semana; quem não
@@ -847,8 +894,10 @@ function renderFuncionario(func){
 
   const adminSwitch = isAdmin ? adminViewSwitch('registrar') : '';
 
+  // Em férias a nota não convida a bater: "conta como hora extra" num dia de
+  // férias soaria como pedido para trabalhar.
   let acaoHtml = (jDia.folga && !dia.saida)
-    ? `<div class="folga-note">🌴 ${escapeHtml(textoFolga(jDia, hoje))}. Se você trabalhar hoje, a batida conta como hora extra.</div>` : '';
+    ? `<div class="folga-note">🌴 ${escapeHtml(textoFolga(jDia, hoje))}.${jDia.ferias ? ' Boas férias!' : ' Se você trabalhar hoje, a batida conta como hora extra.'}</div>` : '';
   if(prox.done){
     acaoHtml += `<div class="done-msg">✅ Jornada de hoje encerrada. Bom descanso!</div>`;
   } else {
@@ -883,7 +932,7 @@ function renderFuncionario(func){
 
     <div class="summary-bar">
       <div class="sb-box"><div class="sbv" id="today-total">${fmtDur(trabMin)}</div><div class="sbl">Trabalhado hoje</div></div>
-      <div class="sb-box"><div class="sbv">${jDia.folga?'Folga':fmtDur(jDia.esperado)}</div><div class="sbl">Jornada prevista</div></div>
+      <div class="sb-box"><div class="sbv">${jDia.ferias?'Férias':(jDia.folga?'Folga':fmtDur(jDia.esperado))}</div><div class="sbl">Jornada prevista</div></div>
       <div class="sb-box"><div class="sbv ${saldo==null?'':(saldo>=0?'saldo-pos':'saldo-neg')}">${saldo==null?'—':(saldo>=0?'+':'')+fmtDur(saldo)}</div><div class="sbl">Saldo do dia</div></div>
     </div>
 
@@ -961,18 +1010,18 @@ function extratoBanco(func, ate){
   meses.forEach(x => { x.saldo = x.saldoDias - (BANCO.faltaDesconta ? x.faltaMin : 0); acum += x.saldo; x.acumulado = acum; });
   return meses;
 }
-// O tipo do dia sem jornada, na ordem do `jornadaDoData`: feriado vem antes de
-// tudo (feriado num domingo é feriado), depois o abono, o domingo e, por fim, a
-// folga — sábado de folga da escala ou do contrato.
+// O tipo do dia sem jornada, na ordem do `jornadaDoData`: férias vêm antes de
+// tudo, depois o feriado (feriado num domingo é feriado), o abono, o domingo e,
+// por fim, a folga — sábado de folga da escala ou do contrato.
 function tipoSemJornada(j, data){
-  return j.feriado ? 'feriado' : (j.abono ? 'abono' : (dowFromData(data)===0 ? 'domingo' : 'folga'));
+  return j.ferias ? 'ferias' : (j.feriado ? 'feriado' : (j.abono ? 'abono' : (dowFromData(data)===0 ? 'domingo' : 'folga')));
 }
-const TIPO_SEM_JORNADA = { domingo:'domingo', feriado:'feriado', folga:'folga', abono:'dia abonado' };
+const TIPO_SEM_JORNADA = { domingo:'domingo', feriado:'feriado', folga:'folga', abono:'dia abonado', ferias:'férias' };
 // "domingo 2h01 · feriado 4h29 · folga 1h21", somando por tipo.
 function porTipoSemJornada(dias){
   const t = {};
   dias.forEach(x => { t[x.tipo] = (t[x.tipo] || 0) + x.min; });
-  return ['domingo','feriado','folga','abono'].filter(k => t[k]).map(k => `${TIPO_SEM_JORNADA[k]} ${fmtDur(t[k])}`).join(' · ');
+  return ['domingo','feriado','folga','abono','ferias'].filter(k => t[k]).map(k => `${TIPO_SEM_JORNADA[k]} ${fmtDur(t[k])}`).join(' · ');
 }
 function saldoAcumulado(func, ate){
   const e = extratoBanco(func, ate);
@@ -1147,12 +1196,16 @@ function renderAdmin(){
                  : t.fim===ultDia ? `a partir de ${t.ini}/${mm}` : `de ${t.ini} a ${t.fim}/${mm}`;
     return `${escapeHtml(n.split(' ')[0])}, ${quando}: ${resumoContrato(t.c)}`;
   })).flat().join(' &nbsp;|&nbsp; ');
+  // Férias também ganham linha: sem ela o gestor vê a pessoa sumir do espelho
+  // por semanas e a carga do mês encolher, sem nada na tela que diga por quê.
+  const ferNota = alvo.map(([f,n]) => feriasDoMes(f, ano, mes-1).map(t => `${escapeHtml(n.split(' ')[0])}, ${t}`)).flat().join(' &nbsp;|&nbsp; ');
 
   document.getElementById('app').innerHTML = `
     ${adminViewSwitch('relatorios')}
     <div class="jornada-note"><b>Seg–Sex:</b> ${JORNADA.semana.entrada}–${JORNADA.semana.almocoIni} · almoço · ${JORNADA.semana.almocoFim}–${JORNADA.semana.saida} (${fmtDur(jornadaDoDow(1).esperado)}/dia) &nbsp;·&nbsp; <b>Sáb:</b> ${JORNADA.sabado.entrada}–${JORNADA.sabado.saida} (${fmtDur(jornadaDoDow(6).esperado)}) &nbsp;·&nbsp; <b>Dom:</b> folga. &nbsp; Saldo positivo = hora extra; negativo = a compensar.<br><b>Feriados de ${MESES[mes-1]}:</b> ${feriadosDoMes(ano,mes-1).join(' · ')||'nenhum'} — feriado tem previsto zero, não conta falta e o que for batido vira extra.${
     escNota?`<br><b>Sábado alternado de 8h:</b> ${escNota} — nesses dias o previsto é 8h, não 4h.`:''}${
-    propNota?`<br><b>Jornada própria:</b> ${propNota}.`:''}</div>
+    propNota?`<br><b>Jornada própria:</b> ${propNota}.`:''}${
+    ferNota?`<br><b>Férias:</b> ${ferNota} — previsto zero, não conta falta.`:''}</div>
     <div class="filters">
       <label>Funcionário
         <select id="f-func" onchange="window._fFunc=this.value;renderAdmin()">${opts}</select>
@@ -1360,7 +1413,7 @@ function renderEdCampos(){
     // jornada e foi perdoado — mostrar "esperado 0h00" aqui faria o gestor
     // achar que o sistema errou a carga. Sábado de escala mostra o esperado de
     // 8h junto com o rótulo, senão o gestor acha que digitou o dia errado.
-    DIAS[dowFromData(data)] + (jd.folga ? (jd.escala ? ' · '+jd.escala : ' · folga')
+    DIAS[dowFromData(data)] + (jd.ferias ? ' · férias' : jd.folga ? (jd.escala ? ' · '+jd.escala : ' · folga')
       : jd.abono ? ' · abonado — '+jd.abono
       : (jd.escala ? ' · '+jd.escala : '') + ` · esperado ${fmtDur(jd.esperado)}`);
   box.innerHTML = jd.tipos.map(tp=>`
@@ -1503,7 +1556,7 @@ function linhaDoDia(func, data){
   const [y,m,d] = data.split('-');
   return {
     data, dia, dd:d+'/'+m, dow:DIAS[dowFromData(data)].slice(0,3), aberto,
-    folga:j.folga, feriado:j.feriado||null, abono:j.abono||null, escala:j.escala||null,
+    folga:j.folga, feriado:j.feriado||null, abono:j.abono||null, escala:j.escala||null, ferias:j.ferias||null,
     // Dia ainda aberto não declara previsto: ele não entra na carga total, e uma
     // folha de conferência tem de fechar somando a coluna à mão. Número impresso
     // que não entra no total é erro de conta aos olhos de quem assina.
@@ -1519,7 +1572,12 @@ function linhaDoDia(func, data){
     // rótulo da escala é o último porque é o mais fraco de todos — ele explica
     // POR QUE o previsto daquele sábado não é o contratual, e qualquer outra
     // observação (falta, abono, feriado) importa mais para quem assina.
-    obs: aberto ? 'em curso'
+    //
+    // Férias vêm antes até do "em curso": o período é declarado com antecedência,
+    // e uma folha tirada no meio dele já tem de dizer por que aqueles dias não
+    // cobram nada.
+    obs: j.ferias ? 'Férias'
+       : aberto ? 'em curso'
        : (dia.entrada && !saidaDoDia(dia, j) ? 'incompleto'
        : (j.feriado ? j.feriado
        : (j.abono ? 'Abonado · '+j.abono
@@ -1576,6 +1634,7 @@ function imprimirFolha(){
   tr.fe td{background:#eef4fb;color:#44586e}
   tr.ab td{background:#f2f7ec;color:#4a5c3b}
   tr.es td{background:#fdf6e8;color:#6b5427}
+  tr.fr td{background:#f4f0fa;color:#5a4a72}
   tr.ft td{background:#fdeeea}
   td.neg{color:#b1341a}
   .tot{margin-top:7px;border:1px solid #111;display:flex}
@@ -1616,7 +1675,7 @@ function folhaHtml(func, nome, ano, mes){
     // pintada do mesmo cinza do domingo some no meio da folha, e o sábado de 8h
     // sem marca nenhuma parece um sábado contratual com o previsto errado. Nos
     // dois casos quem assina precisa achar o dia rápido para conferir.
-    const cls = L.obs==='FALTA' ? 'ft' : (L.feriado ? 'fe' : (L.abono ? 'ab' : (L.escala ? 'es' : (L.folga ? 'fg' : ''))));
+    const cls = L.obs==='FALTA' ? 'ft' : (L.ferias ? 'fr' : (L.feriado ? 'fe' : (L.abono ? 'ab' : (L.escala ? 'es' : (L.folga ? 'fg' : '')))));
     rows += `<tr class="${cls}">
       <td>${L.dd}</td><td>${L.dow}</td>
       <td>${L.dia.entrada?L.dia.entrada.hora:'—'}</td>
@@ -1635,6 +1694,8 @@ function folhaHtml(func, nome, ano, mes){
   // carga menor que a contratual e não tem como saber por quê — e a conta de
   // novo "não fecha" do lado de fora do papel.
   const abons = abonosDoMes(func, ano, mes);
+  // Férias derrubam a carga do mês pelo mesmo caminho, e por um trecho inteiro.
+  const ferPer = feriasDoMes(func, ano, mes);
   // Mesmo motivo do abono, e aqui é mais forte: a escala muda o previsto do
   // sábado nos DOIS sentidos — tira 4h do sábado de folga e põe 8h no de
   // trabalho. Sem esta linha a folha mostra um sábado com previsto 8h enquanto
@@ -1651,7 +1712,8 @@ function folhaHtml(func, nome, ano, mes){
     <div class="jor">Jornada contratual — ${jornadaDaFolha(func, ano, mes, esc)}${
     temEsc?`<br><b>Sábado alternado (escala própria):</b> trabalha ${esc.trab.length?escapeHtml(esc.trab.join(' · ')):'nenhum'} — ${JORNADA.semana.entrada}–${JORNADA.semana.almocoIni} e ${JORNADA.semana.almocoFim}–${JORNADA.semana.saida} (${fmtDur(jornadaDoDow(1).esperado)}); folga ${esc.folga.length?escapeHtml(esc.folga.join(' · ')):'nenhum'} (previsto zero, não conta falta).`:''}
     <br>Feriados do mês (previsto zero): ${fers.length?escapeHtml(fers.join(' · ')):'nenhum'}.${
-    abons.length?`<br><b>Dias abonados pela gestão (previsto zero, não contam falta):</b> ${escapeHtml(abons.join(' · '))}.`:''}</div>
+    abons.length?`<br><b>Dias abonados pela gestão (previsto zero, não contam falta):</b> ${escapeHtml(abons.join(' · '))}.`:''}${
+    ferPer.length?`<br><b>Férias (previsto zero, não contam falta):</b> ${escapeHtml(ferPer.join(' · '))}.`:''}</div>
     <table>
       <thead><tr><th>Dia</th><th>Sem</th><th>Entrada</th><th>S. Almoço</th><th>V. Almoço</th><th>Saída</th><th>Trabalhado</th><th>Previsto</th><th>Saldo</th><th>Obs.</th><th class="sig">Assinatura do funcionário</th></tr></thead>
       <tbody>${rows}</tbody>
