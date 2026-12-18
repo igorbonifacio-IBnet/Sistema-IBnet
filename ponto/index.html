@@ -967,6 +967,23 @@ function saldoDoDia(func, data){
 // passa a ser o mesmo "Saldo do mês" da folha, que já descontava a falta.
 const BANCO = { faltaDesconta: true };
 
+// ══════════════ INÍCIO DO PONTO DE CADA UM ══════════════════════════════════
+// O ponto de uma pessoa começa na PRIMEIRA BATIDA dela. Antes disso ela não
+// usava o sistema — ainda não trabalhava aqui, ou trabalhava sem ter onde
+// bater —, e aqueles dias não são falta de ninguém. De propósito NÃO é a data
+// de admissão: a Rutiele saiu de férias em 15/12/2026, então já tinha casa antes
+// de o ponto existir, e começar pela admissão transformaria em falta, no banco,
+// dias que ela trabalhou sem ponto. (Igor, 17/12/2026: "Pode corrigir a folha
+// de agosto pela primeira batida".)
+// O banco e a folha leem daqui. Até 17/12 só o banco lia, e a folha varria o mês
+// do dia 1º: a de agosto da Rutiele dizia 23 faltas e −168h03 de "Saldo do mês",
+// enquanto o banco do mesmo mês dizia −0h03.
+function inicioDoPonto(func){
+  let ini = null;
+  allBatidas.forEach(b => { if(b.func===func && b.data && (!ini || b.data < ini)) ini = b.data; });
+  return ini;
+}
+
 // O banco mês a mês, da PRIMEIRA BATIDA da pessoa até `ate` (inclusivo; padrão:
 // hoje). É a única conta do banco: o total, o cartão, o relatório e a folha
 // leem daqui. Duas contas para o mesmo número divergem na primeira mudança de
@@ -975,13 +992,11 @@ const BANCO = { faltaDesconta: true };
 //   faltas     datas das faltas do mês; faltaMin, a carga delas;
 //   saldo      o que o mês põe no banco (saldoDias, menos faltaMin se a falta desconta);
 //   acumulado  o banco ao fim do mês (ou em `ate`).
-// Começa na primeira batida, não no dia 1º do mês: antes dela a pessoa não
-// trabalhava aqui, e aqueles dias não são falta de ninguém.
+// Começa no início do ponto da pessoa (`inicioDoPonto`), não no dia 1º do mês.
 function extratoBanco(func, ate){
   const hoje = ymd(new Date());
   if(!ate || ate > hoje) ate = hoje;
-  let ini = null;
-  allBatidas.forEach(b => { if(b.func===func && b.data && (!ini || b.data < ini)) ini = b.data; });
+  const ini = inicioDoPonto(func);
   if(!ini || ini > ate) return [];
   const meses = []; let m = null;
   const dt = new Date(+ini.slice(0,4), +ini.slice(5,7)-1, +ini.slice(8,10));
@@ -1121,11 +1136,15 @@ function renderEspelho(func, ano, mes){
   // com a coluna Saldo de propósito: o saldo soma só dias batidos, a carga conta
   // o mês inteiro — a diferença são as faltas, nomeadas aqui mesmo para que o
   // número não pareça erro de conta. A folha de assinatura fecha os três.
+  // No primeiro mês de cada um, "o mês inteiro" é da primeira batida em diante, e
+  // a linha diz isso — senão uma carga de 120h num mês de 176h parece erro.
   const fech = fechamentoDoMes(func, ano, mes);
+  const desde = fech.inicio && fech.dias[0] === fech.inicio && fech.inicio.slice(8) !== '01'
+    ? ` · ponto desde ${fech.inicio.slice(8)}/${fech.inicio.slice(5,7)}` : '';
   return `<div class="card"><div class="table-wrap"><table>
     <thead><tr><th>Dia</th><th>Entrada</th><th>S. Almoço</th><th>V. Almoço</th><th>Saída</th><th>Trabalhado</th><th>Saldo</th><th>Situação</th>${isAdmin?'<th>Ações</th>':''}</tr></thead>
     <tbody>${rows}
-      <tr class="tot-row"><td colspan="5">TOTAL · ${dias.length} dia(s) com batida · carga prevista do mês ${fmtDur(fech.carga)}${fech.faltas?` · ${fech.faltas} falta(s)`:''}</td><td>${fmtDur(totTrab)}</td><td class="${totSaldo>=0?'saldo-pos':'saldo-neg'}">${(totSaldo>=0?'+':'')+fmtDur(totSaldo)}</td><td></td>${isAdmin?'<td></td>':''}</tr>
+      <tr class="tot-row"><td colspan="5">TOTAL · ${dias.length} dia(s) com batida · carga prevista do mês ${fmtDur(fech.carga)}${desde}${fech.faltas?` · ${fech.faltas} falta(s)`:''}</td><td>${fmtDur(totTrab)}</td><td class="${totSaldo>=0?'saldo-pos':'saldo-neg'}">${(totSaldo>=0?'+':'')+fmtDur(totSaldo)}</td><td></td>${isAdmin?'<td></td>':''}</tr>
     </tbody></table></div></div>`;
 }
 
@@ -1534,8 +1553,12 @@ function diasDoMes(ano, mes){            // mes: 0–11
 // Totais do período. O dia de hoje ainda aberto NÃO entra — nem na carga nem no
 // trabalhado — pela mesma regra do banco de horas (`diaEncerrado`), senão a
 // pessoa apareceria devendo as horas que ainda está cumprindo.
+// E o período começa no início do ponto da pessoa (`inicioDoPonto`), igual ao
+// banco: dia antes da primeira batida não entra na folha, nem como falta. Quem
+// nunca bateu não tem início, e a folha sai vazia — com o aviso no cabeçalho.
 function fechamentoDoMes(func, ano, mes){
-  const dias = diasDoMes(ano, mes);
+  const inicio = inicioDoPonto(func);
+  const dias = inicio ? diasDoMes(ano, mes).filter(d => d >= inicio) : [];
   let carga=0, trab=0, faltas=0;
   dias.forEach(data=>{
     const dia = baterDoDia(func, data);
@@ -1545,7 +1568,18 @@ function fechamentoDoMes(func, ano, mes){
     trab  += trabalhadoMin(dia, null);
     if(prev>0 && !dia.entrada) faltas++;
   });
-  return { dias, carga, trab, saldo: trab-carga, faltas };
+  return { dias, carga, trab, saldo: trab-carga, faltas, inicio };
+}
+// O começo do ponto dito na folha — só quando ele cai neste mês ou depois. Sem
+// esta linha, a folha de agosto começa no dia 11 (ou sai vazia) e quem assina
+// não tem como saber por quê.
+function textoInicioPonto(inicio, ano, mes){   // mes: 0–11
+  const mm = String(mes+1).padStart(2,'0');
+  const prim = ano+'-'+mm+'-01', ult = ano+'-'+mm+'-'+String(new Date(ano, mes+1, 0).getDate()).padStart(2,'0');
+  if(!inicio)        return 'nenhuma batida registrada. Sem batida o ponto não começou, e a folha sai vazia em vez de dar falta';
+  if(inicio <= prim) return '';
+  if(inicio > ult)   return `${dataBR(inicio)} (primeira batida). Este mês é anterior a ele: nada a contar`;
+  return `${dataBR(inicio)} (primeira batida). Os dias antes dele não entram na folha nem no banco`;
 }
 // Uma linha de dia, já resolvida — usada pela folha e pelo CSV
 function linhaDoDia(func, data){
@@ -1595,6 +1629,8 @@ function imprimirFolha(){
   const [ano,mes]=selMonth.split('-').map(Number);
   // rosterMerged (e não só quem tem batida): funcionário sem nenhuma batida no
   // mês também recebe folha — toda em FALTA, que é exatamente o que se quer ver.
+  // (Desde 17/12/2026 isso vale de o ponto dele ter começado em diante; quem
+  // nunca bateu recebe a folha vazia, com o aviso — ver `inicioDoPonto`.)
   const funcs = rosterMerged().filter(([f])=> !selFunc || f===selFunc);
   const folhas = funcs.map(([f,n])=>folhaHtml(f,n,ano,mes-1)).join('');
   const w = window.open('', '_blank');
@@ -1696,6 +1732,9 @@ function folhaHtml(func, nome, ano, mes){
   const abons = abonosDoMes(func, ano, mes);
   // Férias derrubam a carga do mês pelo mesmo caminho, e por um trecho inteiro.
   const ferPer = feriasDoMes(func, ano, mes);
+  // E o começo do ponto, no primeiro mês de cada um: é ele que explica o
+  // "Período" começar no dia 11, e não no dia 1º.
+  const iniTxt = textoInicioPonto(r.inicio, ano, mes);
   // Mesmo motivo do abono, e aqui é mais forte: a escala muda o previsto do
   // sábado nos DOIS sentidos — tira 4h do sábado de folga e põe 8h no de
   // trabalho. Sem esta linha a folha mostra um sábado com previsto 8h enquanto
@@ -1713,7 +1752,8 @@ function folhaHtml(func, nome, ano, mes){
     temEsc?`<br><b>Sábado alternado (escala própria):</b> trabalha ${esc.trab.length?escapeHtml(esc.trab.join(' · ')):'nenhum'} — ${JORNADA.semana.entrada}–${JORNADA.semana.almocoIni} e ${JORNADA.semana.almocoFim}–${JORNADA.semana.saida} (${fmtDur(jornadaDoDow(1).esperado)}); folga ${esc.folga.length?escapeHtml(esc.folga.join(' · ')):'nenhum'} (previsto zero, não conta falta).`:''}
     <br>Feriados do mês (previsto zero): ${fers.length?escapeHtml(fers.join(' · ')):'nenhum'}.${
     abons.length?`<br><b>Dias abonados pela gestão (previsto zero, não contam falta):</b> ${escapeHtml(abons.join(' · '))}.`:''}${
-    ferPer.length?`<br><b>Férias (previsto zero, não contam falta):</b> ${escapeHtml(ferPer.join(' · '))}.`:''}</div>
+    ferPer.length?`<br><b>Férias (previsto zero, não contam falta):</b> ${escapeHtml(ferPer.join(' · '))}.`:''}${
+    iniTxt?`<br><b>Início do ponto:</b> ${escapeHtml(iniTxt)}.`:''}</div>
     <table>
       <thead><tr><th>Dia</th><th>Sem</th><th>Entrada</th><th>S. Almoço</th><th>V. Almoço</th><th>Saída</th><th>Trabalhado</th><th>Previsto</th><th>Saldo</th><th>Obs.</th><th class="sig">Assinatura do funcionário</th></tr></thead>
       <tbody>${rows}</tbody>
