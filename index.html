@@ -796,6 +796,12 @@ body.light .home-stock-item{border-bottom-color:rgba(0,0,0,.05)}
       <span class="sb-lock" id="ponto-lock"><svg class="ic"><use href="#ic-cadeado"/></svg></span>
     </button>
 
+    <button class="sb-item" data-label="Monitoramento" data-tab="monitoramento" id="sb-monitoramento">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span class="sb-label">Monitoramento</span>
+      <span class="sb-lock" id="monitoramento-lock"><svg class="ic"><use href="#ic-cadeado"/></svg></span>
+    </button>
+
     <div class="sb-section">Financeiro</div>
 
     <button class="sb-item" data-label="Financeiro IBnet_V02" data-tab="fv02" id="sb-fv02">
@@ -937,6 +943,10 @@ body.light .home-stock-item{border-bottom-color:rgba(0,0,0,.05)}
       <iframe data-src="suporte/index.html" id="iframe-suporte" title="Painel de Suporte"></iframe>
     </div>
 
+    <div class="tab-panel" id="tab-monitoramento">
+      <iframe data-src="monitoramento/index.html" id="iframe-monitoramento" title="Monitoramento — NOC IBnet"></iframe>
+    </div>
+
     <div class="tab-panel" id="tab-cac">
       <iframe data-src="cac/index.html" id="iframe-cac" title="Operações"></iframe>
     </div>
@@ -1073,7 +1083,7 @@ async function hashSenha(senha) {
 }
 
 const ROLE_ACCESS = {
-  admin:       ['home', 'agenda', 'comercial', 'fv02', 'suporte', 'cac', 'logs', 'ponto'],
+  admin:       ['home', 'agenda', 'comercial', 'fv02', 'suporte', 'cac', 'logs', 'ponto', 'monitoramento'],
   // Papel sem nenhum usuário hoje. Existia para dar acesso ao Financeiro_V01,
   // que foi aposentado — sobrou um papel chamado "Financeiro" que não abre nada
   // de financeiro. Para voltar a fazer sentido precisaria de `fv02` aqui E do
@@ -1099,6 +1109,7 @@ const TAB_META = {
   cac:        { title: 'Operações',                 badge: 'OPS' },
   logs:       { title: 'Log de Atividades',         badge: 'LOG' },
   ponto:      { title: 'Ponto Eletrônico',          badge: 'PONTO' },
+  monitoramento: { title: 'Monitoramento — NOC',    badge: 'NOC' },
 };
 
 // ── LOG ───────────────────────────────────────────────────────────────────────
@@ -1132,6 +1143,9 @@ function clearSession() { sessionStorage.removeItem('ibnet_session'); }
 const TAB_USERS = {
   fv02:   ['igor'],
   agenda: ['igor'],
+  // Só ele até decidir quem mais acompanha o NOC. A trava é de tela: a API
+  // `/noc-api/` responde a quem passar pela senha do nginx.
+  monitoramento: ['igor'],
 };
 
 function canAccess(role, tab, username) {
@@ -1197,7 +1211,7 @@ function bootPlatform(session) {
   document.getElementById('topbar-user').textContent = 'Olá, ' + session.nome;
 
   // Visibilidade de cada aba baseada no papel do usuário
-  ['home', 'agenda', 'comercial', 'fv02', 'suporte', 'cac', 'logs', 'ponto'].forEach(tab => {
+  ['home', 'agenda', 'comercial', 'fv02', 'suporte', 'cac', 'logs', 'ponto', 'monitoramento'].forEach(tab => {
     const btn      = document.querySelector(`.sb-item[data-tab="${tab}"]`);
     const lockEl   = btn?.querySelector('.sb-lock');
     const hasAccess = canAccess(session.role, tab, session.username);
@@ -1334,7 +1348,7 @@ function applyTheme(t) {
     img.src = `${img.dataset.imgTema}-${t}.png`;
   });
   localStorage.setItem('ibnet_theme', t);
-  ['iframe-agenda','iframe-comercial','iframe-fv02','iframe-suporte','iframe-logs','iframe-ponto'].forEach(id => {
+  ['iframe-agenda','iframe-comercial','iframe-fv02','iframe-suporte','iframe-logs','iframe-ponto','iframe-monitoramento'].forEach(id => {
     try { document.getElementById(id)?.contentWindow?.postMessage({type:'theme',value:t},'*'); } catch(e){}
   });
 }
@@ -1356,7 +1370,8 @@ function postSessionToPonto() { postSessionTo('iframe-ponto'); }
 // o portal, já com o tema aplicado. Carregado sob demanda, ele abriria no tema
 // errado: bug que não é novo, só deixou de estar escondido.
 [['comercial', false], ['suporte', false], ['logs', false],
- ['cac', false], ['ponto', true], ['fv02', true], ['agenda', true]
+ ['cac', false], ['ponto', true], ['fv02', true], ['agenda', true],
+ ['monitoramento', false]
 ].forEach(([tab, precisaSessao]) => {
   const frame = document.getElementById('iframe-' + tab);
   if (!frame) return;

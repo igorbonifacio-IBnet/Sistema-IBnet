@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Monitoramento — IBnet</title>
+<!-- Monitoramento (NOC IBnet). Esta página NÃO fala com o Zabbix: quem fala é
+     o serviço `noc-ibnet` no CT 104, atrás do mesmo nginx e da mesma senha do
+     sistema. A página só lê `/noc-api/...` — mesma origem, sem CORS, sem
+     credencial nenhuma aqui dentro (o repo é público).
+
+     Regra da casa: falhou, a tela diz que falhou e por quê. Nunca número
+     inventado e nunca o último número bom fingindo que é de agora — num NOC,
+     "tudo verde" que não é verdade é pior que tela vermelha. -->
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#0f1115;--card:#161922;--border:#242936;
+  --accent:#dd5c33;
+  --green:#6bbf8a;--red:#cf8080;--yellow:#c6a667;--blue:#6b8cce;--gray:#78839a;
+  --text:#dfe3ea;--muted:#8b94a7;--radius:10px;
+}
+body.light{
+  --bg:#f4f6fa;--card:#ffffff;--border:#dfe3ea;--accent:#c4491f;
+  --green:#4f9e6d;--red:#b96a6a;--yellow:#97803f;--blue:#4f74c4;
+  --text:#2b3444;--muted:#78839a;
+}
+body{background:var(--bg);color:var(--text);font-family:'Segoe UI',system-ui,sans-serif;min-height:100vh;font-size:14px}
+/* `hidden` é só um `display:none` do navegador, e qualquer `display` nosso
+   (o `grid` dos cartões) passa por cima dele. Sem esta linha, a tela de falha
+   mostrava os cartões que deviam ter sumido. */
+[hidden]{display:none!important}
+
+.mini-header{background:#0c0f15;border-bottom:1px solid var(--border);padding:10px 22px;
+  display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:100;flex-wrap:wrap;gap:10px}
+body.light .mini-header{background:#ffffff}
+.mini-header h1{font-size:15px;font-weight:600;letter-spacing:.3px}
+.mh-sub{font-size:12px;color:var(--muted)}
+.btn-ghost{background:transparent;border:1px solid var(--border);color:var(--text);padding:6px 12px;
+  border-radius:8px;font-size:12px;cursor:pointer;font-family:inherit}
+.btn-ghost:hover{border-color:var(--accent);color:var(--accent)}
+.btn-ghost:disabled{opacity:.5;cursor:default}
+
+.wrap{padding:18px 22px;max-width:1100px}
+
+/* Faixa de estado geral: a primeira coisa que o olho acha. */
+.faixa{border-radius:var(--radius);padding:12px 16px;margin-bottom:16px;border:1px solid var(--border);
+  background:var(--card);display:flex;gap:12px;align-items:flex-start}
+.faixa .ponto{flex:0 0 10px;height:10px;border-radius:50%;margin-top:5px;background:var(--gray)}
+.faixa strong{display:block;font-size:14px;margin-bottom:2px}
+.faixa span{font-size:12.5px;color:var(--muted);line-height:1.5}
+.faixa[data-nivel="ok"]   {border-color:color-mix(in srgb,var(--green) 45%,var(--border))}
+.faixa[data-nivel="ok"] .ponto{background:var(--green)}
+.faixa[data-nivel="aviso"]{border-color:color-mix(in srgb,var(--yellow) 55%,var(--border))}
+.faixa[data-nivel="aviso"] .ponto{background:var(--yellow)}
+.faixa[data-nivel="erro"] {border-color:var(--red);background:color-mix(in srgb,var(--red) 10%,var(--card))}
+.faixa[data-nivel="erro"] .ponto{background:var(--red)}
+
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px}
+.card h2{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);margin-bottom:10px}
+.card .valor{font-size:22px;font-weight:600;margin-bottom:6px}
+.card .det{font-size:12.5px;color:var(--muted);line-height:1.6}
+.card[data-nivel="ok"]    .valor{color:var(--green)}
+.card[data-nivel="aviso"] .valor{color:var(--yellow)}
+.card[data-nivel="erro"]  .valor{color:var(--red)}
+
+.rodape{margin-top:18px;font-size:12px;color:var(--muted);line-height:1.6}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+</style>
+</head>
+<body>
+
+<header class="mini-header">
+  <div>
+    <h1>Monitoramento — NOC IBnet</h1>
+    <div class="mh-sub" id="sub">carregando…</div>
+  </div>
+  <button class="btn-ghost" id="btn-agora" type="button">Atualizar agora</button>
+</header>
+
+<main class="wrap">
+  <div class="faixa" id="faixa" data-nivel="neutro" role="status" aria-live="polite">
+    <div class="ponto"></div>
+    <div><strong id="faixa-tit">Consultando o serviço do NOC…</strong><span id="faixa-det"></span></div>
+  </div>
+
+  <div class="cards" id="cards" hidden>
+    <section class="card" id="c-servico">
+      <h2>Serviço do NOC</h2>
+      <div class="valor" id="servico-valor">—</div>
+      <div class="det" id="servico-det"></div>
+    </section>
+    <section class="card" id="c-zabbix">
+      <h2>Zabbix</h2>
+      <div class="valor" id="zabbix-valor">—</div>
+      <div class="det" id="zabbix-det"></div>
+    </section>
+    <section class="card" id="c-token">
+      <h2>Acesso aos dados de rede</h2>
+      <div class="valor" id="token-valor">—</div>
+      <div class="det" id="token-det"></div>
+    </section>
+  </div>
+
+  <p class="rodape" id="rodape"></p>
+</main>
+
+<script>
+'use strict';
+
+const API         = '/noc-api/saude';   // absoluto: a API mora na raiz do CT 104
+const INTERVALO_S = 30;
+const PRAZO_S     = 8;                  // sem resposta nisso, é falha — não espera para sempre
+
+const $ = id => document.getElementById(id);
+let ultimaBoa = null;     // { quando: Date, dados }
+let timer = null;
+let consultando = false;
+
+/* O GitHub Pages também publica esta pasta, mas não alcança a rede do NOC
+   (172.15.x). Lá a tela explica onde abrir, em vez de mostrar erro que
+   parece defeito. Decidido pelo endereço, sem gastar uma consulta por vez. */
+const NO_PAGES = /\.github\.io$/i.test(location.hostname);
+
+const hora = d => d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const dataHora = iso => {
+  const d = new Date(iso);
+  return isNaN(d) ? '—' : d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+};
+
+function faixa(nivel, titulo, detalhe) {
+  $('faixa').dataset.nivel = nivel;
+  $('faixa-tit').textContent = titulo;
+  $('faixa-det').textContent = detalhe || '';
+}
+
+function card(id, nivel, valor, detalhe) {
+  $('c-' + id).dataset.nivel = nivel;
+  $(id + '-valor').textContent = valor;
+  $(id + '-det').textContent = detalhe;
+}
+
+const TOKEN = {
+  presente: ['ok',    'Liberado',   'O serviço tem o token de leitura do Zabbix.'],
+  ausente:  ['aviso', 'Aguardando', 'Falta o token só-leitura do Zabbix. As telas de rede (OLT, PON, ONU) aparecem quando ele chegar.'],
+  ilegivel: ['erro',  'Sem leitura','O token está no CT 104, mas o serviço não tem permissão para ler o arquivo.'],
+};
+
+function pintar(dados, quando) {
+  $('cards').hidden = false;
+
+  card('servico', 'ok', 'No ar', `noc-ibnet ${dados.versao} · no ar desde ${dataHora(dados.iniciado_em)}`);
+
+  const z = dados.zabbix || {};
+  if (z.ok) card('zabbix', 'ok', `Respondendo`, `versão ${z.versao} · ${z.ms} ms · ${z.endereco}`);
+  else      card('zabbix', 'erro', 'Sem resposta', `${z.erro || 'erro desconhecido'} · ${z.endereco || ''}`);
+
+  const [nivelT, valorT, detT] = TOKEN[dados.token_zabbix] || ['erro', 'Desconhecido', `estado "${dados.token_zabbix}"`];
+  card('token', nivelT, valorT, detT);
+
+  if (!z.ok)                    faixa('erro',  'O Zabbix não está respondendo', 'O serviço do NOC está no ar, mas não consegue falar com o Zabbix. Nada abaixo é dado de rede.');
+  else if (nivelT !== 'ok')     faixa('aviso', 'Caminho pronto, aguardando acesso aos dados', 'Navegador, senha, serviço e Zabbix estão se falando. Falta só o token de leitura.');
+  else                          faixa('ok',    'Tudo respondendo', '');
+
+  $('sub').textContent = `atualizado às ${hora(quando)} · a cada ${INTERVALO_S} s`;
+}
+
+function pintarFalha(motivo) {
+  // Os cartões somem: "Serviço: No ar" embaixo de "sem contato com o serviço"
+  // é a tela se contradizendo, mesmo apagado. O que se sabia vira só a hora.
+  $('cards').hidden = true;
+  const ultima = ultimaBoa ? `Última leitura boa às ${hora(ultimaBoa.quando)}.` : 'Nenhuma leitura boa desde que a tela abriu.';
+  faixa('erro', 'Sem contato com o serviço do NOC', `${motivo}. ${ultima}`);
+  $('sub').textContent = `sem dado atual · tentando a cada ${INTERVALO_S} s`;
+}
+
+async function consultar() {
+  if (consultando) return;
+  consultando = true;
+  $('btn-agora').disabled = true;
+  const corte = new AbortController();
+  const prazo = setTimeout(() => corte.abort(), PRAZO_S * 1000);
+  try {
+    const r = await fetch(API, { cache: 'no-store', signal: corte.signal, headers: { Accept: 'application/json' } });
+    const tipo = r.headers.get('content-type') || '';
+    if (!tipo.includes('application/json')) {
+      // 502/504 do nginx chegam em HTML: o serviço caiu ou não respondeu a tempo.
+      throw new Error(r.ok ? 'resposta inesperada (não é JSON)' : `o nginx respondeu HTTP ${r.status} — o serviço noc-ibnet pode estar parado`);
+    }
+    const dados = await r.json();
+    if (!r.ok) throw new Error(dados.erro || `HTTP ${r.status}`);
+    const quando = new Date();
+    ultimaBoa = { quando, dados };
+    pintar(dados, quando);
+  } catch (e) {
+    const motivo = e.name === 'AbortError' ? `o serviço não respondeu em ${PRAZO_S} s`
+                 : e instanceof TypeError  ? 'a rede não alcançou o CT 104'
+                 : e.message;
+    console.error('[monitoramento]', e);
+    pintarFalha(motivo);
+  } finally {
+    clearTimeout(prazo);
+    consultando = false;
+    $('btn-agora').disabled = false;
+  }
+}
+
+function agendar() {
+  clearTimeout(timer);
+  timer = setTimeout(async () => { await consultar(); agendar(); }, INTERVALO_S * 1000);
+}
+
+function iniciar() {
+  if (NO_PAGES) {
+    faixa('aviso', 'O monitoramento só abre no sistema interno',
+      'Esta cópia está no GitHub Pages, que fica fora da rede da IBnet e não alcança o NOC. Abra pelo sistema interno: http://172.15.2.14');
+    $('sub').textContent = 'fora da rede interna';
+    $('btn-agora').hidden = true;
+    return;
+  }
+  $('rodape').innerHTML = 'Fonte: serviço <code>noc-ibnet</code> no CT 104, que lê o Zabbix do NOC. ' +
+    'Esta tela só lê; nada aqui altera o Zabbix nem os equipamentos.';
+  $('btn-agora').addEventListener('click', async () => { await consultar(); agendar(); });
+  // Aba do navegador escondida não consulta; ao voltar, consulta na hora.
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden) { clearTimeout(timer); return; }
+    await consultar(); agendar();
+  });
+  consultar().then(agendar);
+}
+
+/* ── tema vindo do portal ─────────────────────────────────────────── */
+window.addEventListener('message', e => {
+  if (e.data && e.data.type === 'theme') document.body.classList.toggle('light', e.data.value === 'light');
+});
+(function () {
+  const t = localStorage.getItem('ibnet_theme') || 'dark';
+  document.body.classList.toggle('light', t === 'light');
+})();
+
+iniciar();
+</script>
+</body>
+</html>
