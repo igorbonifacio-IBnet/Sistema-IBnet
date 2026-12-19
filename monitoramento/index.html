@@ -65,6 +65,42 @@ body.light .mini-header{background:#ffffff}
 .card[data-nivel="aviso"] .valor{color:var(--yellow)}
 .card[data-nivel="erro"]  .valor{color:var(--red)}
 
+/* ── OLT / PON ── */
+.secao{margin-top:22px}
+.secao-cab{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.secao-cab h2{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.7px}
+.secao-cab .det{font-size:12px;color:var(--muted)}
+.olt-resumo{display:flex;flex-wrap:wrap;gap:8px 22px;background:var(--card);border:1px solid var(--border);
+  border-radius:var(--radius);padding:12px 16px;margin-bottom:12px}
+.olt-resumo div{font-size:12px;color:var(--muted)}
+.olt-resumo b{display:block;font-size:18px;font-weight:600;color:var(--text)}
+.olt-resumo .ruim b{color:var(--red)}
+.pons{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
+.pon{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px}
+.pon[data-nivel="erro"]{border-color:var(--red);background:color-mix(in srgb,var(--red) 8%,var(--card))}
+.pon[data-nivel="aviso"]{border-color:color-mix(in srgb,var(--yellow) 60%,var(--border))}
+.pon-cab{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.pon-cab strong{font-size:13px;font-family:ui-monospace,Menlo,Consolas,monospace}
+.chip{font-size:10.5px;font-weight:700;letter-spacing:.5px;padding:2px 8px;border-radius:20px;border:1px solid}
+.chip.up{color:var(--green);border-color:color-mix(in srgb,var(--green) 50%,transparent)}
+.chip.down{color:var(--red);border-color:var(--red)}
+.chip.nd{color:var(--muted);border-color:var(--border)}
+.pon-onus{font-size:20px;font-weight:600}
+.pon-onus small{font-size:12px;font-weight:400;color:var(--muted)}
+.barra{height:5px;border-radius:3px;background:color-mix(in srgb,var(--gray) 35%,transparent);margin:6px 0 9px;overflow:hidden}
+.barra i{display:block;height:100%;background:var(--green)}
+.pon dl{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;font-size:12px}
+.pon dt{color:var(--muted)}
+.pon dd{text-align:right}
+.nd-txt{color:var(--muted);font-style:italic}
+.alarmes{list-style:none;margin-top:8px;display:grid;gap:4px}
+.alarmes li{font-size:12px;line-height:1.4;padding:5px 8px;border-radius:6px;border-left:3px solid var(--yellow);
+  background:color-mix(in srgb,var(--yellow) 10%,transparent)}
+.alarmes li[data-nivel="alto"]{border-left-color:var(--red);background:color-mix(in srgb,var(--red) 12%,transparent)}
+.alarmes li small{display:block;color:var(--muted)}
+.olt-erro{background:color-mix(in srgb,var(--red) 10%,var(--card));border:1px solid var(--red);
+  border-radius:var(--radius);padding:12px 16px;font-size:13px;line-height:1.5}
+
 .rodape{margin-top:18px;font-size:12px;color:var(--muted);line-height:1.6}
 code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 </style>
@@ -103,6 +139,19 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
     </section>
   </div>
 
+  <section class="secao" id="secao-olt" hidden>
+    <div class="secao-cab">
+      <h2 id="olt-tit">OLT</h2>
+      <span class="det" id="olt-sub"></span>
+    </div>
+    <div class="olt-erro" id="olt-erro" hidden></div>
+    <div id="olt-corpo">
+      <div class="olt-resumo" id="olt-resumo"></div>
+      <ul class="alarmes" id="olt-alarmes"></ul>
+      <div class="pons" id="pons"></div>
+    </div>
+  </section>
+
   <p class="rodape" id="rodape"></p>
 </main>
 
@@ -110,6 +159,7 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 'use strict';
 
 const API         = '/noc-api/saude';   // absoluto: a API mora na raiz do CT 104
+const API_OLT     = '/noc-api/olt';
 const INTERVALO_S = 30;
 const PRAZO_S     = 8;                  // sem resposta nisso, é falha — não espera para sempre
 
@@ -175,6 +225,97 @@ function pintarFalha(motivo) {
   $('sub').textContent = `sem dado atual · tentando a cada ${INTERVALO_S} s`;
 }
 
+/* ── OLT / PON ──────────────────────────────────────────────────────
+   Tudo que vem do Zabbix entra por textContent: descrição de alarme é texto
+   escrito por gente no Zabbix e não pode virar HTML aqui. */
+const el = (tag, attrs = {}, ...filhos) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') n.className = v; else if (k.startsWith('data-')) n.setAttribute(k, v); else n[k] = v;
+  }
+  for (const f of filhos) if (f != null) n.append(f);
+  return n;
+};
+const ND = () => el('span', { class: 'nd-txt', textContent: 'sem coleta' });
+const num = (v, casas = 0) => v == null ? null : v.toLocaleString('pt-BR', { minimumFractionDigits: casas, maximumFractionDigits: casas });
+const valorOuND = (v, sufixo = '', casas = 0) => v == null ? ND() : `${num(v, casas)}${sufixo}`;
+const desde = seg => {
+  if (!seg) return '';
+  const min = Math.round((Date.now() / 1000 - seg) / 60);
+  return min < 60 ? `há ${min} min` : min < 1440 ? `há ${Math.round(min / 60)} h` : `há ${Math.round(min / 1440)} dias`;
+};
+// nível 4 (alta) e 5 (desastre) do Zabbix pintam vermelho; o resto, amarelo.
+const itemAlarme = a => el('li', { 'data-nivel': a.nivel >= 4 ? 'alto' : 'baixo' },
+  a.descricao, el('small', { textContent: `${a.severidade} · ${desde(a.desde)}` }));
+
+function pintarOlt(d) {
+  $('secao-olt').hidden = false;
+  $('olt-erro').hidden = true;
+  $('olt-corpo').hidden = false;
+  $('olt-tit').textContent = d.host || 'OLT';
+  $('olt-sub').textContent = `Zabbix · gerado às ${hora(new Date(d.gerado_em))}`;
+
+  const o = d.olt || {}, r = d.resumo || {};
+  const bloco = (rotulo, valor, ruim) => el('div', { class: ruim ? 'ruim' : '' }, el('b', {}, valor), rotulo);
+  $('olt-resumo').replaceChildren(
+    bloco('PONs no ar', `${r.pons_up}/${r.pons}`, r.pons_up < r.pons),
+    bloco('ONUs online', num(r.onu_up)),
+    bloco('ONUs offline', num(r.onu_down)),
+    bloco('alarmes abertos', num(r.alarmes), r.alarmes > 0),
+    bloco('CPU', valorOuND(o.cpu_pct, '%')),
+    bloco('temperatura', valorOuND(o.temp_c, ' °C')),
+    bloco('memória em uso', valorOuND(o.memoria_mb, ' MB')),
+  );
+  $('olt-alarmes').replaceChildren(...(o.alarmes || []).map(itemAlarme));
+
+  $('pons').replaceChildren(...(d.pons || []).map(p => {
+    const status = p.status === 'UP' ? el('span', { class: 'chip up', textContent: 'UP' })
+                 : p.status          ? el('span', { class: 'chip down', textContent: p.status })
+                 :                     el('span', { class: 'chip nd', textContent: 'sem coleta' });
+    const up = p.onu_up, down = p.onu_down;
+    const total = (up || 0) + (down || 0);
+    const pct = total ? Math.round(100 * (up || 0) / total) : 0;
+    const alto = p.alarmes.some(a => a.nivel >= 4);
+    const nivel = (p.status && p.status !== 'UP') || alto ? 'erro' : p.alarmes.length ? 'aviso' : 'ok';
+    return el('article', { class: 'pon', 'data-nivel': nivel },
+      el('div', { class: 'pon-cab' }, el('strong', { textContent: p.nome }), status),
+      el('div', { class: 'pon-onus' }, up == null ? ND() : num(up),
+        el('small', { textContent: down == null ? ' online · offline sem coleta' : ` online · ${num(down)} offline` })),
+      el('div', { class: 'barra', title: total ? `${pct}% online` : '' }, el('i', { style: `width:${pct}%` })),
+      el('dl', {},
+        el('dt', { textContent: 'autorizadas' }), el('dd', {}, valorOuND(p.autorizadas)),
+        el('dt', { textContent: 'temperatura' }), el('dd', {}, valorOuND(p.temp_c, ' °C')),
+        el('dt', { textContent: 'TX do módulo' }), el('dd', {}, valorOuND(p.tx_dbm, ' dBm', 2))),
+      p.alarmes.length ? el('ul', { class: 'alarmes' }, ...p.alarmes.map(itemAlarme)) : null);
+  }));
+  return r;
+}
+
+function pintarFalhaOlt(motivo) {
+  // Sem dado atual da OLT, nada de número velho na tela: some o corpo, fica o motivo.
+  $('secao-olt').hidden = false;
+  $('olt-corpo').hidden = true;
+  $('olt-erro').hidden = false;
+  $('olt-erro').textContent = `Sem dados da OLT agora: ${motivo}.`; // motivo chega sem ponto final
+  $('olt-sub').textContent = '';
+}
+
+async function lerJson(url, sinal) {
+  const r = await fetch(url, { cache: 'no-store', signal: sinal, headers: { Accept: 'application/json' } });
+  const tipo = r.headers.get('content-type') || '';
+  if (!tipo.includes('application/json')) {
+    // 502/504 do nginx chegam em HTML: o serviço caiu ou não respondeu a tempo.
+    throw new Error(r.ok ? 'resposta inesperada (não é JSON)' : `o nginx respondeu HTTP ${r.status} — o serviço noc-ibnet pode estar parado`);
+  }
+  const dados = await r.json();
+  if (!r.ok) throw new Error(dados.erro || `HTTP ${r.status}`);
+  return dados;
+}
+
+const motivoDe = e => e.name === 'AbortError' ? `o serviço não respondeu em ${PRAZO_S} s`
+                    : e instanceof TypeError  ? 'a rede não alcançou o CT 104'
+                    : e.message;
+
 async function consultar() {
   if (consultando) return;
   consultando = true;
@@ -182,23 +323,33 @@ async function consultar() {
   const corte = new AbortController();
   const prazo = setTimeout(() => corte.abort(), PRAZO_S * 1000);
   try {
-    const r = await fetch(API, { cache: 'no-store', signal: corte.signal, headers: { Accept: 'application/json' } });
-    const tipo = r.headers.get('content-type') || '';
-    if (!tipo.includes('application/json')) {
-      // 502/504 do nginx chegam em HTML: o serviço caiu ou não respondeu a tempo.
-      throw new Error(r.ok ? 'resposta inesperada (não é JSON)' : `o nginx respondeu HTTP ${r.status} — o serviço noc-ibnet pode estar parado`);
-    }
-    const dados = await r.json();
-    if (!r.ok) throw new Error(dados.erro || `HTTP ${r.status}`);
+    // As duas consultas saem juntas; uma falhar não apaga a outra.
+    const [saude, olt] = await Promise.allSettled([lerJson(API, corte.signal), lerJson(API_OLT, corte.signal)]);
+    if (saude.status === 'rejected') throw saude.reason;
     const quando = new Date();
-    ultimaBoa = { quando, dados };
-    pintar(dados, quando);
+    ultimaBoa = { quando, dados: saude.value };
+    pintar(saude.value, quando);
+    if (olt.status === 'fulfilled') {
+      const r = pintarOlt(olt.value);
+      // A faixa de cima resume a rede quando o caminho está todo bom.
+      if ($('faixa').dataset.nivel === 'ok') {
+        const d = olt.value;
+        const altos = [...(d.olt.alarmes || []), ...d.pons.flatMap(p => p.alarmes)].filter(a => a.nivel >= 4);
+        if (r.pons_up < r.pons)  faixa('erro',  `PON fora do ar: ${r.pons - r.pons_up} de ${r.pons}`, 'Veja o cartão em vermelho abaixo.');
+        else if (altos.length)   faixa('erro',  altos[0].descricao, altos.length > 1 ? `e mais ${altos.length - 1} alarme(s) grave(s) · ${r.alarmes} aberto(s) no total` : `${r.alarmes} alarme(s) aberto(s) no total`);
+        else if (r.alarmes > 0)  faixa('aviso', `${r.alarmes} alarme${r.alarmes > 1 ? 's' : ''} aberto${r.alarmes > 1 ? 's' : ''} no Zabbix`, 'Detalhes nos cartões abaixo.');
+        else                     faixa('ok',    'Rede sem alarmes', `${r.pons_up} PONs no ar · ${num(r.onu_up)} ONUs online`);
+      }
+    } else {
+      console.error('[monitoramento] OLT', olt.reason);
+      const motivo = motivoDe(olt.reason).replace(/\.$/, '');
+      pintarFalhaOlt(motivo);
+      if ($('faixa').dataset.nivel === 'ok') faixa('aviso', 'Sem dados da OLT agora', `${motivo}. Serviço e Zabbix respondem; a leitura da OLT falhou.`);
+    }
   } catch (e) {
-    const motivo = e.name === 'AbortError' ? `o serviço não respondeu em ${PRAZO_S} s`
-                 : e instanceof TypeError  ? 'a rede não alcançou o CT 104'
-                 : e.message;
     console.error('[monitoramento]', e);
-    pintarFalha(motivo);
+    $('secao-olt').hidden = true;
+    pintarFalha(motivoDe(e));
   } finally {
     clearTimeout(prazo);
     consultando = false;
