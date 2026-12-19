@@ -101,6 +101,29 @@ body.light .mini-header{background:#ffffff}
 .olt-erro{background:color-mix(in srgb,var(--red) 10%,var(--card));border:1px solid var(--red);
   border-radius:var(--radius);padding:12px 16px;font-size:13px;line-height:1.5}
 
+/* ── ONUs (SGP) ── */
+.nota{font-size:12px;color:var(--muted);line-height:1.5;margin:-4px 0 10px}
+.tabela-wrap{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);overflow:auto;margin-top:12px}
+.tabela-wrap h3{font-size:12px;font-weight:700;padding:10px 14px 4px;letter-spacing:.3px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:left;font-weight:600;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.5px;padding:7px 14px;border-bottom:1px solid var(--border)}
+td{padding:6px 14px;border-bottom:1px solid color-mix(in srgb,var(--border) 60%,transparent);white-space:nowrap}
+tr:last-child td{border-bottom:0}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.cl{font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:20px;border:1px solid}
+.cl.bom{color:var(--green);border-color:color-mix(in srgb,var(--green) 50%,transparent)}
+.cl.atencao{color:var(--yellow);border-color:var(--yellow)}
+.cl.ruim{color:#d08a4e;border-color:#d08a4e}
+.cl.critico{color:var(--red);border-color:var(--red)}
+.cl.sem_leitura{color:var(--muted);border-color:var(--border)}
+.off{color:var(--red);font-weight:600}
+td a{color:var(--accent);text-decoration:none}
+td a:hover{text-decoration:underline}
+.vazio{padding:10px 14px 14px;font-size:12.5px;color:var(--muted)}
+.pon .sinal{margin-top:7px;padding-top:7px;border-top:1px dashed var(--border);font-size:12px;color:var(--muted)}
+.pon .sinal b{font-weight:600}
+
 .rodape{margin-top:18px;font-size:12px;color:var(--muted);line-height:1.6}
 code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 </style>
@@ -152,6 +175,26 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
     </div>
   </section>
 
+  <section class="secao" id="secao-onus" hidden>
+    <div class="secao-cab">
+      <h2>Sinal das ONUs</h2>
+      <span class="det" id="onus-sub"></span>
+    </div>
+    <p class="nota" id="onus-nota"></p>
+    <div class="olt-erro" id="onus-erro" hidden></div>
+    <div id="onus-corpo">
+      <div class="olt-resumo" id="onus-resumo"></div>
+      <div class="tabela-wrap">
+        <h3 id="atencao-tit">ONUs que pedem atenção</h3>
+        <div id="atencao"></div>
+      </div>
+      <div class="tabela-wrap">
+        <h3>CTOs com ONU offline ou sinal ruim</h3>
+        <div id="ctos"></div>
+      </div>
+    </div>
+  </section>
+
   <p class="rodape" id="rodape"></p>
 </main>
 
@@ -160,6 +203,7 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 
 const API         = '/noc-api/saude';   // absoluto: a API mora na raiz do CT 104
 const API_OLT     = '/noc-api/olt';
+const API_ONUS    = '/noc-api/onus';
 const INTERVALO_S = 30;
 const PRAZO_S     = 8;                  // sem resposta nisso, é falha — não espera para sempre
 
@@ -286,9 +330,105 @@ function pintarOlt(d) {
         el('dt', { textContent: 'autorizadas' }), el('dd', {}, valorOuND(p.autorizadas)),
         el('dt', { textContent: 'temperatura' }), el('dd', {}, valorOuND(p.temp_c, ' °C')),
         el('dt', { textContent: 'TX do módulo' }), el('dd', {}, valorOuND(p.tx_dbm, ' dBm', 2))),
-      p.alarmes.length ? el('ul', { class: 'alarmes' }, ...p.alarmes.map(itemAlarme)) : null);
+      p.alarmes.length ? el('ul', { class: 'alarmes' }, ...p.alarmes.map(itemAlarme)) : null,
+      linhaSinal(p.nome));
   }));
   return r;
+}
+
+/* ── ONUs (SGP) ─────────────────────────────────────────────────────
+   O SGP lê o sinal da OLT poucas vezes por dia; online/offline é de agora.
+   A tela diz isso com todas as letras, para ninguém achar que o RX é ao vivo. */
+const ROTULO = { bom: 'bom', atencao: 'atenção', ruim: 'ruim', critico: 'crítico', sem_leitura: 'sem leitura' };
+const chipClasse = c => el('span', { class: `cl ${c}`, textContent: ROTULO[c] || c });
+const dbm = v => v == null ? '—' : `${num(v, 2)}`;
+const lidoEm = txt => {
+  // "2026-12-19 07:05", gravado pelo SGP sem fuso: mostramos como ele grava.
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})/.exec(txt || '');
+  return m ? `${m[3]}/${m[2]} às ${m[4]}:${m[5]}` : 'hora desconhecida';
+};
+let sinalPorPon = {};
+
+function tabela(cabecalhos, linhas) {
+  return el('table', {},
+    el('thead', {}, el('tr', {}, ...cabecalhos.map(([t, n]) => el('th', { class: n ? 'n' : '', textContent: t })))),
+    el('tbody', {}, ...linhas));
+}
+
+function pintarOnus(d) {
+  $('secao-onus').hidden = false;
+  $('onus-erro').hidden = true;
+  $('onus-corpo').hidden = false;
+  $('onus-sub').textContent = `SGP · consultado às ${hora(new Date(d.gerado_em))}`;
+  const l = d.limites_rx;
+  $('onus-nota').textContent = `Sinal (RX) da leitura do SGP de ${lidoEm(d.sinal_lido_em)} — o SGP lê a OLT poucas vezes por dia. ` +
+    `Online/offline é de agora. Limites do NOC: atenção ≤ ${l.atencao}, ruim ≤ ${l.ruim}, crítico ≤ ${l.critico} dBm.`;
+
+  const r = d.resumo;
+  const bloco = (rotulo, valor, ruim) => el('div', { class: ruim ? 'ruim' : '' }, el('b', {}, num(valor)), rotulo);
+  $('onus-resumo').replaceChildren(
+    bloco('ONUs', r.total),
+    bloco('offline c/ serviço ativo', r.offline, r.offline > 0),
+    bloco('sinal crítico', r.critico, r.critico > 0),
+    bloco('sinal ruim', r.ruim, r.ruim > 0),
+    bloco('em atenção', r.atencao),
+    bloco('sem leitura', r.sem_leitura),
+    bloco('sem CTO no cadastro', r.sem_cto),
+  );
+
+  const at = d.atencao || [];
+  $('atencao-tit').textContent = `ONUs que pedem atenção (${at.length})`;
+  $('atencao').replaceChildren(at.length ? tabela(
+    [['login'], ['PON'], ['CTO · porta'], ['conexão'], ['RX', 1], ['TX', 1], ['RX na OLT', 1], ['sinal']],
+    at.map(o => el('tr', {},
+      el('td', { class: 'mono', textContent: o.login || '(sem serviço)' }),
+      el('td', { class: 'mono', textContent: o.pon }),
+      el('td', { textContent: o.cto ? `${o.cto} · ${o.porta ?? '?'}` : 'sem CTO' }),
+      el('td', {}, o.online === false ? el('span', { class: 'off', textContent: 'offline' }) : o.online ? 'online' : '—'),
+      el('td', { class: 'n', textContent: dbm(o.rx) }),
+      el('td', { class: 'n', textContent: dbm(o.tx) }),
+      el('td', { class: 'n', textContent: dbm(o.rx_na_olt) }),
+      el('td', {}, chipClasse(o.classe)))))
+    : el('div', { class: 'vazio', textContent: 'Nenhuma ONU offline com serviço ativo nem com sinal abaixo de ' + l.atencao + ' dBm.' }));
+
+  const ctos = (d.ctos || []).filter(c => c.offline || c.critico || c.ruim);
+  $('ctos').replaceChildren(ctos.length ? tabela(
+    [['CTO'], ['PON'], ['ONUs', 1], ['offline', 1], ['crítico', 1], ['ruim', 1], ['pior RX', 1], ['local']],
+    ctos.map(c => el('tr', {},
+      el('td', { textContent: c.nome }),
+      el('td', { class: 'mono', textContent: c.pon }),
+      el('td', { class: 'n', textContent: c.total }),
+      el('td', { class: 'n' + (c.offline ? ' off' : ''), textContent: c.offline }),
+      el('td', { class: 'n', textContent: c.critico }),
+      el('td', { class: 'n', textContent: c.ruim }),
+      el('td', { class: 'n', textContent: dbm(c.pior_rx) }),
+      el('td', {}, c.latlng ? el('a', { href: `https://www.google.com/maps?q=${encodeURIComponent(c.latlng)}`,
+        target: '_blank', rel: 'noopener noreferrer', textContent: 'mapa' }) : '—'))))
+    : el('div', { class: 'vazio', textContent: 'Nenhuma CTO com ONU offline ou sinal ruim.' }));
+
+  sinalPorPon = Object.fromEntries((d.pons || []).map(p => [p.nome, p]));
+}
+
+function pintarFalhaOnus(motivo) {
+  $('secao-onus').hidden = false;
+  $('onus-corpo').hidden = true;
+  $('onus-erro').hidden = false;
+  $('onus-erro').textContent = `Sem dados das ONUs agora: ${motivo}.`;
+  $('onus-sub').textContent = '';
+  $('onus-nota').textContent = '';
+  sinalPorPon = {};
+}
+
+function linhaSinal(nomePon) {
+  const p = sinalPorPon[nomePon];
+  if (!p) return null;
+  const partes = [];
+  if (p.critico) partes.push(`${p.critico} crítico`);
+  if (p.ruim) partes.push(`${p.ruim} ruim`);
+  if (p.atencao) partes.push(`${p.atencao} atenção`);
+  return el('div', { class: 'sinal' }, 'sinal (SGP): ',
+    el('b', { textContent: partes.length ? partes.join(' · ') : 'tudo acima de −27 dBm' }),
+    p.pior_rx != null ? ` · pior ${num(p.pior_rx, 2)} dBm` : '');
 }
 
 function pintarFalhaOlt(motivo) {
@@ -324,11 +464,13 @@ async function consultar() {
   const prazo = setTimeout(() => corte.abort(), PRAZO_S * 1000);
   try {
     // As duas consultas saem juntas; uma falhar não apaga a outra.
-    const [saude, olt] = await Promise.allSettled([lerJson(API, corte.signal), lerJson(API_OLT, corte.signal)]);
+    const [saude, olt, onus] = await Promise.allSettled([lerJson(API, corte.signal), lerJson(API_OLT, corte.signal), lerJson(API_ONUS, corte.signal)]);
     if (saude.status === 'rejected') throw saude.reason;
     const quando = new Date();
     ultimaBoa = { quando, dados: saude.value };
     pintar(saude.value, quando);
+    if (onus.status === 'fulfilled') pintarOnus(onus.value);
+    else { console.error('[monitoramento] ONUs', onus.reason); pintarFalhaOnus(motivoDe(onus.reason).replace(/\.$/, '')); }
     if (olt.status === 'fulfilled') {
       const r = pintarOlt(olt.value);
       // A faixa de cima resume a rede quando o caminho está todo bom.
@@ -346,9 +488,13 @@ async function consultar() {
       pintarFalhaOlt(motivo);
       if ($('faixa').dataset.nivel === 'ok') faixa('aviso', 'Sem dados da OLT agora', `${motivo}. Serviço e Zabbix respondem; a leitura da OLT falhou.`);
     }
+    // Verde só com as duas fontes respondendo: SGP fora não é "rede sem alarmes".
+    if (onus.status === 'rejected' && $('faixa').dataset.nivel === 'ok')
+      faixa('aviso', 'Sem dados das ONUs (SGP) agora', `${$('onus-erro').textContent} Zabbix e OLT seguem respondendo.`);
   } catch (e) {
     console.error('[monitoramento]', e);
     $('secao-olt').hidden = true;
+    $('secao-onus').hidden = true;
     pintarFalha(motivoDe(e));
   } finally {
     clearTimeout(prazo);
@@ -370,8 +516,8 @@ function iniciar() {
     $('btn-agora').hidden = true;
     return;
   }
-  $('rodape').innerHTML = 'Fonte: serviço <code>noc-ibnet</code> no CT 104, que lê o Zabbix do NOC. ' +
-    'Esta tela só lê; nada aqui altera o Zabbix nem os equipamentos.';
+  $('rodape').innerHTML = 'Fonte: serviço <code>noc-ibnet</code> no CT 104, que lê o Zabbix do NOC e o SGP. ' +
+    'Esta tela só lê; nada aqui altera o Zabbix, o SGP nem os equipamentos.';
   $('btn-agora').addEventListener('click', async () => { await consultar(); agendar(); });
   // Aba do navegador escondida não consulta; ao voltar, consulta na hora.
   document.addEventListener('visibilitychange', async () => {
