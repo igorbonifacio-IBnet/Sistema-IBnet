@@ -124,6 +124,17 @@ td a:hover{text-decoration:underline}
 .pon .sinal{margin-top:7px;padding-top:7px;border-top:1px dashed var(--border);font-size:12px;color:var(--muted)}
 .pon .sinal b{font-weight:600}
 
+.redes .pon dd{font-variant-numeric:tabular-nums}
+.vlan-alerta{margin-top:8px;font-size:12px;line-height:1.45;padding:6px 8px;border-radius:6px;
+  border-left:3px solid var(--yellow);background:color-mix(in srgb,var(--yellow) 10%,transparent)}
+.vlan-alerta[data-nivel="erro"]{border-left-color:var(--red);background:color-mix(in srgb,var(--red) 12%,transparent)}
+.vlan-alerta b{display:block}
+.vlan-alerta details{margin-top:4px}
+.vlan-alerta summary{cursor:pointer;color:var(--muted)}
+.vlan-alerta .logins{margin-top:4px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;
+  max-height:160px;overflow:auto;white-space:pre-line}
+.redes{align-items:start}
+
 .rodape{margin-top:18px;font-size:12px;color:var(--muted);line-height:1.6}
 code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 </style>
@@ -161,6 +172,16 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
       <div class="det" id="token-det"></div>
     </section>
   </div>
+
+  <section class="secao" id="secao-vlans" hidden>
+    <div class="secao-cab">
+      <h2>Redes neutras e rádio</h2>
+      <span class="det" id="vlans-sub"></span>
+    </div>
+    <p class="nota" id="vlans-nota"></p>
+    <div class="olt-erro" id="vlans-erro" hidden></div>
+    <div class="pons redes" id="vlans"></div>
+  </section>
 
   <section class="secao" id="secao-olt" hidden>
     <div class="secao-cab">
@@ -204,6 +225,7 @@ code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 const API         = '/noc-api/saude';   // absoluto: a API mora na raiz do CT 104
 const API_OLT     = '/noc-api/olt';
 const API_ONUS    = '/noc-api/onus';
+const API_VLANS   = '/noc-api/vlans';
 const INTERVALO_S = 30;
 const PRAZO_S     = 8;                  // sem resposta nisso, é falha — não espera para sempre
 
@@ -440,6 +462,54 @@ function pintarFalhaOlt(motivo) {
   $('olt-sub').textContent = '';
 }
 
+/* ── Redes neutras e rádio (sessões PPPoE no MikroTik) ─────────────────
+   Cada rede é um servidor PPPoE numa VLAN. O serviço compara a cada 30 s com
+   quem estava online nos últimos minutos; aqui só se mostra o que ele decidiu. */
+// A tela redesenha a cada 30 s: lista de logins aberta tem que continuar aberta.
+const loginsAbertos = new Set();
+const plural = (n, um, varios) => `${num(n)} ${n === 1 ? um : varios}`;
+
+function pintarVlans(d) {
+  $('secao-vlans').hidden = false;
+  $('vlans-erro').hidden = true;
+  $('vlans').hidden = false;
+  $('vlans-sub').textContent = `MikroTik · lido às ${hora(new Date(d.lido_em))}`;
+  const g = d.regra;
+  $('vlans-nota').textContent = `Alerta quando cai ${g.queda_pct}% ou mais dos clientes online da rede em até ${g.janela_min} min ` +
+    `(mínimo ${g.queda_min} clientes); vermelho se a rede zerar. Um cliente sozinho offline não alerta.` +
+    (d.aquecendo ? ` Serviço reiniciado há pouco: a comparação completa começa em ${g.janela_min} min.` : '') +
+    (d.aviso_leitura ? ` Última leitura falhou (${d.aviso_leitura}); números da leitura anterior.` : '');
+  $('vlans').replaceChildren(...d.redes.map(r => {
+    const a = r.alerta;
+    const chip = !a ? el('span', { class: 'chip up', textContent: r.online ? 'NO AR' : 'VAZIA' })
+               : el('span', { class: 'chip down', textContent: a.nivel === 'erro' ? 'ZEROU' : 'QUEDA' });
+    return el('article', { class: 'pon', 'data-nivel': a ? a.nivel : 'ok' },
+      el('div', { class: 'pon-cab' }, el('strong', { textContent: r.nome }), chip),
+      el('div', { class: 'pon-onus' }, num(r.online), el('small', { textContent: ' online' })),
+      el('dl', {},
+        el('dt', { textContent: r.vlan != null ? 'VLAN' : 'interface' }), el('dd', { textContent: r.vlan ?? (r.interface || '—') }),
+        el('dt', { textContent: `pico ${g.janela_min} min` }), el('dd', { textContent: num(r.pico_janela) })),
+      a ? el('div', { class: 'vlan-alerta', 'data-nivel': a.nivel },
+            el('b', { textContent: `caíram ${a.caidos} de ${a.base} (${a.pct}%)` }),
+            `desde ${hora(new Date(a.desde))}`,
+            el('details', { open: loginsAbertos.has(r.servico),
+                ontoggle: e => e.target.open ? loginsAbertos.add(r.servico) : loginsAbertos.delete(r.servico) },
+              el('summary', { textContent: `logins afetados (${a.logins.length})` }),
+              el('div', { class: 'logins', textContent: a.logins.join('\n') })))
+        : null);
+  }));
+  return d.redes.filter(r => r.alerta);
+}
+
+function pintarFalhaVlans(motivo) {
+  $('secao-vlans').hidden = false;
+  $('vlans').hidden = true;
+  $('vlans-erro').hidden = false;
+  $('vlans-erro').textContent = `Sem dados das redes neutras agora: ${motivo}.`;
+  $('vlans-sub').textContent = '';
+  $('vlans-nota').textContent = '';
+}
+
 async function lerJson(url, sinal) {
   const r = await fetch(url, { cache: 'no-store', signal: sinal, headers: { Accept: 'application/json' } });
   const tipo = r.headers.get('content-type') || '';
@@ -463,8 +533,8 @@ async function consultar() {
   const corte = new AbortController();
   const prazo = setTimeout(() => corte.abort(), PRAZO_S * 1000);
   try {
-    // As duas consultas saem juntas; uma falhar não apaga a outra.
-    const [saude, olt, onus] = await Promise.allSettled([lerJson(API, corte.signal), lerJson(API_OLT, corte.signal), lerJson(API_ONUS, corte.signal)]);
+    // As consultas saem juntas; uma falhar não apaga as outras.
+    const [saude, olt, onus, vlans] = await Promise.allSettled([lerJson(API, corte.signal), lerJson(API_OLT, corte.signal), lerJson(API_ONUS, corte.signal), lerJson(API_VLANS, corte.signal)]);
     if (saude.status === 'rejected') throw saude.reason;
     const quando = new Date();
     ultimaBoa = { quando, dados: saude.value };
@@ -491,10 +561,29 @@ async function consultar() {
     // Verde só com as duas fontes respondendo: SGP fora não é "rede sem alarmes".
     if (onus.status === 'rejected' && $('faixa').dataset.nivel === 'ok')
       faixa('aviso', 'Sem dados das ONUs (SGP) agora', `${$('onus-erro').textContent} Zabbix e OLT seguem respondendo.`);
+    // Rede neutra caída entra na faixa: zerou é vermelho mesmo com outro aviso amarelo.
+    if (vlans.status === 'fulfilled') {
+      const caidas = pintarVlans(vlans.value);
+      const zeradas = caidas.filter(r => r.alerta.nivel === 'erro');
+      const pior = zeradas[0] || caidas[0];
+      const titulo = pior && (pior.alerta.nivel === 'erro'
+        ? `Rede ${pior.nome} (VLAN ${pior.vlan ?? '—'}) zerou`
+        : `Queda na rede ${pior.nome} (VLAN ${pior.vlan ?? '—'}): ${pior.alerta.caidos} de ${pior.alerta.base} (${pior.alerta.pct}%)`);
+      const resto = caidas.length > 1 ? `e mais ${plural(caidas.length - 1, 'rede', 'redes')} com queda. ` : '';
+      const nivelAtual = $('faixa').dataset.nivel;
+      if (zeradas.length && nivelAtual !== 'erro') faixa('erro', titulo, `${resto}Logins afetados no cartão abaixo.`);
+      else if (caidas.length && nivelAtual === 'ok') faixa('aviso', titulo, `${resto}Logins afetados no cartão abaixo.`);
+    } else {
+      console.error('[monitoramento] VLANs', vlans.reason);
+      const motivo = motivoDe(vlans.reason).replace(/\.$/, '');
+      pintarFalhaVlans(motivo);
+      if ($('faixa').dataset.nivel === 'ok') faixa('aviso', 'Sem dados das redes neutras agora', `${motivo}.`);
+    }
   } catch (e) {
     console.error('[monitoramento]', e);
     $('secao-olt').hidden = true;
     $('secao-onus').hidden = true;
+    $('secao-vlans').hidden = true;
     pintarFalha(motivoDe(e));
   } finally {
     clearTimeout(prazo);
@@ -516,7 +605,7 @@ function iniciar() {
     $('btn-agora').hidden = true;
     return;
   }
-  $('rodape').innerHTML = 'Fonte: serviço <code>noc-ibnet</code> no CT 104, que lê o Zabbix do NOC e o SGP. ' +
+  $('rodape').innerHTML = 'Fonte: serviço <code>noc-ibnet</code> no CT 104, que lê o Zabbix do NOC, o SGP e as sessões PPPoE do MikroTik. ' +
     'Esta tela só lê; nada aqui altera o Zabbix, o SGP nem os equipamentos.';
   $('btn-agora').addEventListener('click', async () => { await consultar(); agendar(); });
   // Aba do navegador escondida não consulta; ao voltar, consulta na hora.
